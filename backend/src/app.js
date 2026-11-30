@@ -1,6 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
+const connectDB = require('./config/db');
 const COLLEGE_INFO = require('./constants/collegeInfo');
 const { ACADEMIC_WINGS, PROGRAMS_BY_WING } = require('./constants/academics');
 const authRoutes = require('./routes/authRoutes');
@@ -38,6 +39,15 @@ app.use(
 );
 app.use(express.json({ limit: '5mb' }));
 app.use(express.urlencoded({ extended: true }));
+
+app.use(async (req, res, next) => {
+  try {
+    await connectDB();
+    return next();
+  } catch (err) {
+    return next(err);
+  }
+});
 
 app.use('/uploads', express.static(path.join(__dirname, '../uploads')));
 
