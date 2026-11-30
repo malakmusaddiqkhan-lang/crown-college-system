@@ -1,0 +1,819 @@
+const User = require('../models/User');
+const StudentProfile = require('../models/StudentProfile');
+const StaffProfile = require('../models/StaffProfile');
+const FeeChallan = require('../models/FeeChallan');
+const ExpenseRecord = require('../models/ExpenseRecord');
+const { EXPENSE_CATEGORIES } = require('../models/ExpenseRecord');
+const SalaryRecord = require('../models/SalaryRecord');
+
+function todayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+}
+
+function currentMonthStr() {
+  return todayStr().slice(0, 7);
+}
+
+function normalizeDate(val, fallback = todayStr()) {
+  if (!val || typeof val !== 'string') return fallback;
+  const trimmed = val.trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : fallback;
+}
+
+function computeChallanTotals(challanDoc) {
+  const itemsSum = Array.isArray(challanDoc.lineItems)
+    ? challanDoc.lineItems.reduce((sum, item) => sum + (Number(item.amount) || 0), 0)
+    : 0;
+  const arrears = Number(challanDoc.previousArrears) || 0;
+  const discount = Number(challanDoc.discountAmount) || 0;
+  const paid = Array.isArray(challanDoc.payments)
+    ? challanDoc.payments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0)
+    : Number(challanDoc.paidAmount) || 0;
+
+  const grossAmount = Math.max(0, itemsSum + arrears);
+  const netPayable = Math.max(0, grossAmount - discount);
+  const balanceDue = Math.max(0, netPayable - paid);
+
+  let status = 'Unpaid';
+  if (netPayable === 0 || balanceDue <= 0) {
+    status = 'Paid';
+  } else if (paid > 0) {
+    status = 'Partial';
+  } else if (challanDoc.dueDate && challanDoc.dueDate < todayStr()) {
+    status = 'Overdue';
+  }
+
+  return { grossAmount, netPayable, paidAmount: paid, balanceDue, status };
+}
+
+function computeSalaryTotals(rec) {
+  const baseSalary = Math.max(0, Number(rec.baseSalary) || 0);
+  const allowances = Math.max(0, Number(rec.allowances) || 0);
+  const deductions = Math.max(0, Number(rec.deductions) || 0);
+  const paidAmount = Math.max(0, Number(rec.paidAmount) || 0);
+
+  const netSalary = Math.max(0, baseSalary + allowances - deductions);
+  const balanceDue = Math.max(0, netSalary - paidAmount);
+
+  let status = 'Pending';
+  if (netSalary === 0 || balanceDue <= 0) {
+    status = 'Paid';
+  } else if (paidAmount > 0) {
+    status = 'Partial';
+  }
+
+  return { baseSalary, allowances, deductions, netSalary, paidAmount, balanceDue, status };
+}
+
+async function generateUniqueChallanNumber() {
+  const prefix = `CCS-CH-${todayStr().replace(/-/g, '').slice(2)}`;
+  const count = await FeeChallan.countDocuments();
+  let seq = count + 1;
+  while (true) {
+    const candidate = `${prefix}-${String(seq).padStart(4, '0')}`;
+    const exists = await FeeChallan.exists({ challanNumber: candidate });
+    if (!exists) return candidate;
+    seq += 1;
+  }
+}
+
+async function generateUniqueVoucherNumber() {
+  const prefix = `CCS-EXP-${todayStr().replace(/-/g, '').slice(2)}`;
+  const count = await ExpenseRecord.countDocuments();
+  let seq = count + 1;
+  while (true) {
+    const candidate = `${prefix}-${String(seq).padStart(4, '0')}`;
+    const exists = await ExpenseRecord.exists({ voucherNumber: candidate });
+    if (!exists) return candidate;
+    seq += 1;
+  }
+}
+
+// GET /api/accountant/overview?month=YYYY-MM
+exports.getOverview = async (req, res) => {
+  try {
+    const selectedMonth =
+      req.query.month && /^\d{4}-\d{2}$/.test(String(req.query.month).trim())
+        ? String(req.query.month).trim()
+        : currentMonthStr();
+
+    const [challans, expenses, salaries] = await Promise.all([
+      FeeChallan.find({}).lean(),
+      ExpenseRecord.find({}).lean(),
+      SalaryRecord.find({}).lean(),
+    ]);
+
+    // Refresh overdue status in memory for reporting
+    const normalizedChallans = challans.map((c) => {
+      const totals = computeChallanTotals(c);
+      return { ...c, ...totals };
+    });
+
+    // Extract actual payment receipts across all challans
+    const allPayments = [];
+    for (const ch of normalizedChallans) {
+      for (const p of ch.payments || []) {
+        allPayments.push({
+          ...p,
+          challanNumber: ch.challanNumber,
+          studentName: ch.studentName,
+          regNumber: ch.regNumber,
+          programOrClass: ch.programOrClass,
+          billingPlan: ch.billingPlan,
+          billingPeriod: ch.billingPeriod,
+        });
+      }
+    }
+
+    const totalBilled = normalizedChallans.reduce((s, c) => s + (c.netPayable || 0), 0);
+    const totalCollectedRevenue = allPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    const totalStudentDues = normalizedChallans.reduce((s, c) => s + (c.balanceDue || 0), 0);
+
+    const totalOtherExpenses = expenses.reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    const totalSalaryPaid = salaries.reduce((s, sal) => s + (Number(sal.paidAmount) || 0), 0);
+    const totalSalaryObligation = salaries.reduce((s, sal) => s + (Number(sal.netSalary) || 0), 0);
+    const totalSalaryPending = salaries.reduce((s, sal) => s + (Number(sal.balanceDue) || 0), 0);
+
+    // Total expenses including paid salaries (and also provide obligation view)
+    const totalExpensesWithPaidSalaries = totalOtherExpenses + totalSalaryPaid;
+    const netProfit = totalCollectedRevenue - totalExpensesWithPaidSalaries;
+
+    // Selected month breakdown
+    const monthPayments = allPayments.filter((p) => String(p.paidOn || '').startsWith(selectedMonth));
+    const monthCollected = monthPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    const monthExpenses = expenses
+      .filter((e) => String(e.expenseDate || '').startsWith(selectedMonth))
+      .reduce((s, e) => s + (Number(e.amount) || 0), 0);
+    const monthSalariesPaid = salaries
+      .filter((sal) => sal.payPeriod === selectedMonth)
+      .reduce((s, sal) => s + (Number(sal.paidAmount) || 0), 0);
+    const monthSalariesNet = salaries
+      .filter((sal) => sal.payPeriod === selectedMonth)
+      .reduce((s, sal) => s + (Number(sal.netSalary) || 0), 0);
+
+    // Today's cash vs bank/digital collection
+    const today = todayStr();
+    const todayPayments = allPayments.filter((p) => p.paidOn === today);
+    const todayCollection = todayPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    const todayCash = todayPayments
+      .filter((p) => p.method === 'Cash')
+      .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+    const todayNonCash = todayCollection - todayCash;
+
+    // Expense breakdown by category
+    const categoryMap = new Map();
+    for (const cat of EXPENSE_CATEGORIES) {
+      categoryMap.set(cat, 0);
+    }
+    for (const exp of expenses) {
+      const cat = exp.category || 'Marketing, Events & Miscellaneous';
+      categoryMap.set(cat, (categoryMap.get(cat) || 0) + (Number(exp.amount) || 0));
+    }
+    const expenseByCategory = Array.from(categoryMap.entries()).map(([category, amount]) => ({
+      category,
+      amount,
+    }));
+
+    // Build last 6 months series (ending with selectedMonth) for Revenue vs Expenses + Salaries chart
+    const [selYear, selMon] = selectedMonth.split('-').map(Number);
+    const monthlySeries = [];
+    for (let offset = 5; offset >= 0; offset -= 1) {
+      const dt = new Date(selYear, selMon - 1 - offset, 1);
+      const ym = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+      const label = dt.toLocaleString('en-US', { month: 'short', year: '2-digit' });
+
+      const rev = allPayments
+        .filter((p) => String(p.paidOn || '').startsWith(ym))
+        .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+
+      const nonSalaryExp = expenses
+        .filter((e) => String(e.expenseDate || '').startsWith(ym))
+        .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+
+      const salPaid = salaries
+        .filter((s) => s.payPeriod === ym)
+        .reduce((sum, s) => sum + (Number(s.paidAmount) || 0), 0);
+
+      const totalExp = nonSalaryExp + salPaid;
+      monthlySeries.push({
+        month: ym,
+        label,
+        revenue: rev,
+        otherExpenses: nonSalaryExp,
+        salariesPaid: salPaid,
+        totalExpenses: totalExp,
+        netProfit: rev - totalExp,
+      });
+    }
+
+    // Challan counts by status & plan
+    const statusCounts = { Unpaid: 0, Partial: 0, Paid: 0, Overdue: 0 };
+    const planTotals = { Monthly: 0, Installment: 0, Annual: 0, Admission: 0 };
+    for (const ch of normalizedChallans) {
+      statusCounts[ch.status] = (statusCounts[ch.status] || 0) + 1;
+      if (planTotals[ch.billingPlan] !== undefined) {
+        planTotals[ch.billingPlan] += ch.netPayable || 0;
+      }
+    }
+
+    return res.status(200).json({
+      selectedMonth,
+      kpis: {
+        totalBilled,
+        totalCollectedRevenue,
+        totalStudentDues,
+        totalOtherExpenses,
+        totalSalaryPaid,
+        totalSalaryObligation,
+        totalSalaryPending,
+        totalExpensesWithPaidSalaries,
+        netProfit,
+        monthCollected,
+        monthExpenses,
+        monthSalariesPaid,
+        monthSalariesNet,
+        monthNetProfit: monthCollected - (monthExpenses + monthSalariesPaid),
+        todayCollection,
+        todayCash,
+        todayNonCash,
+      },
+      statusCounts,
+      planTotals,
+      expenseByCategory,
+      monthlySeries,
+      recentPayments: allPayments
+        .sort((a, b) => String(b.paidOn || '').localeCompare(String(a.paidOn || '')))
+        .slice(0, 12),
+      categories: EXPENSE_CATEGORIES,
+    });
+  } catch (err) {
+    console.error('Accountant overview error:', err);
+    return res.status(500).json({ message: 'Failed to compute financial overview.' });
+  }
+};
+
+// GET /api/accountant/students
+exports.listStudentsForBilling = async (req, res) => {
+  try {
+    const { search, wing, programOrClass } = req.query;
+    const profiles = await StudentProfile.find({})
+      .populate('user', 'fullName username isActive')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    let list = profiles
+      .filter((p) => p.user)
+      .map((p) => ({
+        studentProfileId: p._id,
+        studentUserId: p.user._id,
+        fullName: p.studentName || p.user.fullName,
+        fatherName: p.fatherName || '',
+        regNumber: p.officeUse?.regNumber || '',
+        wing: p.wing || '',
+        programOrClass: p.programOrClass || '',
+        section: p.section || '',
+        sessionBatch: p.sessionBatch || '',
+        contactNumber: p.contactNumber || p.guardian?.contactNumber || '',
+      }));
+
+    if (wing && String(wing).trim()) {
+      const w = String(wing).trim().toLowerCase();
+      list = list.filter((s) => s.wing.toLowerCase() === w);
+    }
+    if (programOrClass && String(programOrClass).trim()) {
+      const c = String(programOrClass).trim().toLowerCase();
+      list = list.filter((s) => s.programOrClass.toLowerCase().includes(c));
+    }
+    if (search && String(search).trim()) {
+      const q = String(search).trim().toLowerCase();
+      list = list.filter(
+        (s) =>
+          s.fullName.toLowerCase().includes(q) ||
+          s.regNumber.toLowerCase().includes(q) ||
+          s.fatherName.toLowerCase().includes(q) ||
+          s.programOrClass.toLowerCase().includes(q)
+      );
+    }
+
+    return res.status(200).json({ students: list });
+  } catch (err) {
+    console.error('List students for billing error:', err);
+    return res.status(500).json({ message: 'Failed to load students.' });
+  }
+};
+
+// GET /api/accountant/challans
+exports.listChallans = async (req, res) => {
+  try {
+    const { status, billingPlan, programOrClass, search } = req.query;
+    const docs = await FeeChallan.find({}).sort({ createdAt: -1 }).lean();
+
+    let challans = docs.map((d) => ({
+      ...d,
+      ...computeChallanTotals(d),
+    }));
+
+    if (status && status !== 'ALL') {
+      challans = challans.filter((c) => c.status === status);
+    }
+    if (billingPlan && billingPlan !== 'ALL') {
+      challans = challans.filter((c) => c.billingPlan === billingPlan);
+    }
+    if (programOrClass && String(programOrClass).trim()) {
+      const cFilter = String(programOrClass).trim().toLowerCase();
+      challans = challans.filter((c) => String(c.programOrClass || '').toLowerCase().includes(cFilter));
+    }
+    if (search && String(search).trim()) {
+      const q = String(search).trim().toLowerCase();
+      challans = challans.filter(
+        (c) =>
+          String(c.challanNumber || '').toLowerCase().includes(q) ||
+          String(c.studentName || '').toLowerCase().includes(q) ||
+          String(c.regNumber || '').toLowerCase().includes(q) ||
+          String(c.billingPeriod || '').toLowerCase().includes(q)
+      );
+    }
+
+    return res.status(200).json({ challans });
+  } catch (err) {
+    console.error('List challans error:', err);
+    return res.status(500).json({ message: 'Failed to fetch fee challans.' });
+  }
+};
+
+// POST /api/accountant/challans (supports single student or bulk class/wing)
+exports.createChallans = async (req, res) => {
+  try {
+    const {
+      mode = 'single', // 'single' | 'bulk'
+      studentUserId,
+      wing,
+      programOrClass,
+      section,
+      billingPlan = 'Monthly',
+      billingPeriod,
+      installmentLabel = '',
+      issueDate,
+      dueDate,
+      lineItems = [],
+      previousArrears = 0,
+      discountAmount = 0,
+      discountReason = '',
+      autoCarryForwardDues = false,
+      remarks = '',
+    } = req.body;
+
+    if (!billingPeriod || !String(billingPeriod).trim()) {
+      return res.status(400).json({ message: 'Billing period (e.g., 2026-11 or Installment 1) is required.' });
+    }
+
+    const validItems = Array.isArray(lineItems)
+      ? lineItems
+          .filter((li) => li && String(li.label || '').trim() && Number(li.amount) > 0)
+          .map((li) => ({
+            label: String(li.label).trim(),
+            category: li.category || 'Tuition',
+            amount: Number(li.amount),
+          }))
+      : [];
+
+    if (validItems.length === 0 && (!autoCarryForwardDues && (Number(previousArrears) || 0) <= 0)) {
+      return res.status(400).json({ message: 'Add at least one fee item with an amount greater than 0.' });
+    }
+
+    let targetProfiles = [];
+    if (mode === 'bulk') {
+      const allProfiles = await StudentProfile.find({}).populate('user', 'fullName username isActive').lean();
+      targetProfiles = allProfiles.filter((p) => {
+        if (!p.user) return false;
+        if (wing && String(wing).trim() && String(p.wing || '').toLowerCase() !== String(wing).trim().toLowerCase()) {
+          return false;
+        }
+        if (
+          programOrClass &&
+          String(programOrClass).trim() &&
+          String(p.programOrClass || '').toLowerCase() !== String(programOrClass).trim().toLowerCase()
+        ) {
+          return false;
+        }
+        if (
+          section &&
+          String(section).trim() &&
+          String(p.section || '').toLowerCase() !== String(section).trim().toLowerCase()
+        ) {
+          return false;
+        }
+        return true;
+      });
+      if (targetProfiles.length === 0) {
+        return res.status(404).json({ message: 'No matching students found for bulk challan generation.' });
+      }
+    } else {
+      if (!studentUserId) {
+        return res.status(400).json({ message: 'Please select a student.' });
+      }
+      const sp = await StudentProfile.findOne({ user: studentUserId })
+        .populate('user', 'fullName username isActive')
+        .lean();
+      if (!sp || !sp.user) {
+        return res.status(404).json({ message: 'Student profile not found.' });
+      }
+      targetProfiles = [sp];
+    }
+
+    const cleanIssueDate = normalizeDate(issueDate, todayStr());
+    const cleanDueDate = normalizeDate(dueDate, cleanIssueDate);
+    const createdChallans = [];
+
+    for (const sp of targetProfiles) {
+      let arrears = Math.max(0, Number(previousArrears) || 0);
+      if (autoCarryForwardDues) {
+        const existing = await FeeChallan.find({ studentUser: sp.user._id }).lean();
+        const openDues = existing.reduce((sum, c) => sum + (computeChallanTotals(c).balanceDue || 0), 0);
+        arrears += openDues;
+      }
+
+      const discount = Math.max(0, Number(discountAmount) || 0);
+      const challanNumber = await generateUniqueChallanNumber();
+
+      const draft = {
+        lineItems: validItems,
+        previousArrears: arrears,
+        discountAmount: discount,
+        dueDate: cleanDueDate,
+        payments: [],
+      };
+      const totals = computeChallanTotals(draft);
+
+      const doc = await FeeChallan.create({
+        challanNumber,
+        studentProfile: sp._id,
+        studentUser: sp.user._id,
+        regNumber: sp.officeUse?.regNumber || 'N/A',
+        studentName: sp.studentName || sp.user.fullName,
+        fatherName: sp.fatherName || '',
+        wing: sp.wing || '',
+        programOrClass: sp.programOrClass || '',
+        section: sp.section || '',
+        sessionBatch: sp.sessionBatch || '',
+        billingPlan,
+        billingPeriod: String(billingPeriod).trim(),
+        installmentLabel: String(installmentLabel || '').trim(),
+        issueDate: cleanIssueDate,
+        dueDate: cleanDueDate,
+        lineItems: validItems,
+        previousArrears: arrears,
+        discountAmount: discount,
+        discountReason: String(discountReason || '').trim(),
+        ...totals,
+        remarks: String(remarks || '').trim(),
+        payments: [],
+        createdBy: req.user._id,
+        createdByName: req.user.fullName,
+      });
+
+      createdChallans.push(doc);
+    }
+
+    return res.status(201).json({
+      message:
+        createdChallans.length === 1
+          ? `Fee challan ${createdChallans[0].challanNumber} created.`
+          : `Generated ${createdChallans.length} fee challans successfully.`,
+      count: createdChallans.length,
+      challans: createdChallans,
+    });
+  } catch (err) {
+    console.error('Create challans error:', err);
+    return res.status(500).json({ message: 'Failed to create fee challan(s).' });
+  }
+};
+
+// POST /api/accountant/challans/:id/pay
+exports.recordChallanPayment = async (req, res) => {
+  try {
+    const { amount, method = 'Cash', receiptNumber = '', referenceNote = '', paidOn } = req.body;
+    const payAmt = Number(amount);
+    if (!payAmt || payAmt <= 0) {
+      return res.status(400).json({ message: 'Payment amount must be greater than 0.' });
+    }
+
+    const challan = await FeeChallan.findById(req.params.id);
+    if (!challan) {
+      return res.status(404).json({ message: 'Fee challan not found.' });
+    }
+
+    const currentTotals = computeChallanTotals(challan);
+    if (payAmt > currentTotals.balanceDue + 0.01) {
+      return res.status(400).json({
+        message: `Payment (Rs. ${payAmt}) exceeds remaining balance (Rs. ${currentTotals.balanceDue}).`,
+      });
+    }
+
+    challan.payments.push({
+      amount: payAmt,
+      method,
+      receiptNumber:
+        String(receiptNumber || '').trim() || `RCPT-${Date.now().toString().slice(-6)}`,
+      referenceNote: String(referenceNote || '').trim(),
+      paidOn: normalizeDate(paidOn, todayStr()),
+      recordedBy: req.user._id,
+      recordedByName: req.user.fullName,
+    });
+
+    const updatedTotals = computeChallanTotals(challan);
+    challan.grossAmount = updatedTotals.grossAmount;
+    challan.netPayable = updatedTotals.netPayable;
+    challan.paidAmount = updatedTotals.paidAmount;
+    challan.balanceDue = updatedTotals.balanceDue;
+    challan.status = updatedTotals.status;
+
+    await challan.save();
+
+    return res.status(200).json({
+      message: `Recorded payment of Rs. ${payAmt.toLocaleString()} for ${challan.studentName}.`,
+      challan,
+    });
+  } catch (err) {
+    console.error('Record challan payment error:', err);
+    return res.status(500).json({ message: 'Failed to record fee payment.' });
+  }
+};
+
+// DELETE /api/accountant/challans/:id
+exports.deleteChallan = async (req, res) => {
+  try {
+    const deleted = await FeeChallan.findByIdAndDelete(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ message: 'Fee challan not found.' });
+    }
+    return res.status(200).json({ message: `Challan ${deleted.challanNumber} deleted.` });
+  } catch (err) {
+    console.error('Delete challan error:', err);
+    return res.status(500).json({ message: 'Failed to delete challan.' });
+  }
+};
+
+// GET /api/accountant/expenses
+exports.listExpenses = async (req, res) => {
+  try {
+    const { category, month, search } = req.query;
+    const docs = await ExpenseRecord.find({}).sort({ expenseDate: -1, createdAt: -1 }).lean();
+
+    let expenses = docs;
+    if (category && category !== 'ALL') {
+      expenses = expenses.filter((e) => e.category === category);
+    }
+    if (month && /^\d{4}-\d{2}$/.test(String(month).trim())) {
+      expenses = expenses.filter((e) => String(e.expenseDate || '').startsWith(String(month).trim()));
+    }
+    if (search && String(search).trim()) {
+      const q = String(search).trim().toLowerCase();
+      expenses = expenses.filter(
+        (e) =>
+          String(e.voucherNumber || '').toLowerCase().includes(q) ||
+          String(e.title || '').toLowerCase().includes(q) ||
+          String(e.vendorOrPayee || '').toLowerCase().includes(q) ||
+          String(e.category || '').toLowerCase().includes(q)
+      );
+    }
+
+    return res.status(200).json({ expenses, categories: EXPENSE_CATEGORIES });
+  } catch (err) {
+    console.error('List expenses error:', err);
+    return res.status(500).json({ message: 'Failed to load expenses.' });
+  }
+};
+
+// POST /api/accountant/expenses
+exports.createExpense = async (req, res) => {
+  try {
+    const {
+      category,
+      title,
+      description = '',
+      vendorOrPayee = '',
+      amount,
+      expenseDate,
+      paymentMethod = 'Cash',
+      receiptRef = '',
+    } = req.body;
+
+    if (!EXPENSE_CATEGORIES.includes(category)) {
+      return res.status(400).json({ message: 'Please select a valid school expense category.' });
+    }
+    if (!title || !String(title).trim()) {
+      return res.status(400).json({ message: 'Expense title is required.' });
+    }
+    const amt = Number(amount);
+    if (!amt || amt <= 0) {
+      return res.status(400).json({ message: 'Expense amount must be greater than 0.' });
+    }
+
+    const voucherNumber = await generateUniqueVoucherNumber();
+    const record = await ExpenseRecord.create({
+      voucherNumber,
+      category,
+      title: String(title).trim(),
+      description: String(description || '').trim(),
+      vendorOrPayee: String(vendorOrPayee || '').trim(),
+      amount: amt,
+      expenseDate: normalizeDate(expenseDate, todayStr()),
+      paymentMethod,
+      receiptRef: String(receiptRef || '').trim(),
+      recordedBy: req.user._id,
+      recordedByName: req.user.fullName,
+    });
+
+    return res.status(201).json({
+      message: `Expense voucher ${record.voucherNumber} recorded.`,
+      expense: record,
+    });
+  } catch (err) {
+    console.error('Create expense error:', err);
+    return res.status(500).json({ message: 'Failed to record expense.' });
+  }
+};
+
+// DELETE /api/accountant/expenses/:id
+exports.deleteExpense = async (req, res) => {
+  try {
+    const deleted = await ExpenseRecord.findByIdAndDelete(req.params.id);
+    if (!deleted) {
+      return res.status(404).json({ message: 'Expense record not found.' });
+    }
+    return res.status(200).json({ message: `Expense ${deleted.voucherNumber} removed.` });
+  } catch (err) {
+    console.error('Delete expense error:', err);
+    return res.status(500).json({ message: 'Failed to remove expense.' });
+  }
+};
+
+// GET /api/accountant/salaries?payPeriod=YYYY-MM
+exports.getSalariesRoster = async (req, res) => {
+  try {
+    const payPeriod =
+      req.query.payPeriod && /^\d{4}-\d{2}$/.test(String(req.query.payPeriod).trim())
+        ? String(req.query.payPeriod).trim()
+        : currentMonthStr();
+
+    const [staffUsers, staffProfiles, periodRecords, allPreviousRecords] = await Promise.all([
+      User.find({ role: { $in: ['teacher', 'accountant'] } })
+        .select('fullName username role isActive')
+        .lean(),
+      StaffProfile.find({}).lean(),
+      SalaryRecord.find({ payPeriod }).lean(),
+      SalaryRecord.find({}).sort({ updatedAt: -1 }).lean(),
+    ]);
+
+    const profileByUserId = new Map(staffProfiles.map((sp) => [String(sp.user), sp]));
+    const periodRecByUserId = new Map(periodRecords.map((r) => [String(r.staffUser), r]));
+    const latestByUserId = new Map();
+    for (const r of allPreviousRecords) {
+      const key = String(r.staffUser);
+      if (!latestByUserId.has(key)) {
+        latestByUserId.set(key, r);
+      }
+    }
+
+    const roster = staffUsers.map((u) => {
+      const uid = String(u._id);
+      const sp = profileByUserId.get(uid);
+      const existing = periodRecByUserId.get(uid);
+      const fallback = latestByUserId.get(uid);
+
+      const baseSalary =
+        existing !== undefined
+          ? Number(existing.baseSalary) || 0
+          : fallback
+          ? Number(fallback.baseSalary) || 0
+          : 0;
+      const allowances =
+        existing !== undefined
+          ? Number(existing.allowances) || 0
+          : fallback
+          ? Number(fallback.allowances) || 0
+          : 0;
+      const deductions = existing ? Number(existing.deductions) || 0 : 0;
+      const paidAmount = existing ? Number(existing.paidAmount) || 0 : 0;
+
+      const totals = computeSalaryTotals({
+        baseSalary,
+        allowances,
+        deductions,
+        paidAmount,
+      });
+
+      return {
+        _id: existing?._id || null,
+        staffUserId: u._id,
+        staffProfileId: sp?._id || null,
+        employeeId: sp?.employeeId || u.username,
+        staffName: u.fullName,
+        username: u.username,
+        staffRole: sp?.staffRole || u.role,
+        designation: sp?.designation || (u.role === 'teacher' ? 'Faculty / Teacher' : 'Accountant'),
+        assignedClasses: Array.isArray(sp?.assignedClasses) ? sp.assignedClasses : [],
+        assignedSubjects: Array.isArray(sp?.assignedSubjects) ? sp.assignedSubjects : [],
+        payPeriod,
+        baseSalary,
+        allowances,
+        deductions,
+        netSalary: totals.netSalary,
+        paidAmount: totals.paidAmount,
+        balanceDue: totals.balanceDue,
+        status: totals.status,
+        paymentDate: existing?.paymentDate || '',
+        paymentMethod: existing?.paymentMethod || fallback?.paymentMethod || 'Cash',
+        remarks: existing?.remarks || '',
+      };
+    });
+
+    roster.sort((a, b) => a.staffName.localeCompare(b.staffName));
+
+    return res.status(200).json({ payPeriod, roster });
+  } catch (err) {
+    console.error('Get salaries roster error:', err);
+    return res.status(500).json({ message: 'Failed to load staff & teacher salaries.' });
+  }
+};
+
+// PUT /api/accountant/salaries
+exports.upsertSalaryRecord = async (req, res) => {
+  try {
+    const {
+      staffUserId,
+      payPeriod = currentMonthStr(),
+      baseSalary = 0,
+      allowances = 0,
+      deductions = 0,
+      paidAmount = 0,
+      paymentDate = '',
+      paymentMethod = 'Cash',
+      remarks = '',
+    } = req.body;
+
+    if (!staffUserId) {
+      return res.status(400).json({ message: 'staffUserId is required.' });
+    }
+
+    const user = await User.findById(staffUserId).select('fullName username role');
+    if (!user) {
+      return res.status(404).json({ message: 'Staff/teacher user not found.' });
+    }
+
+    const sp = await StaffProfile.findOne({ user: user._id }).lean();
+    const totals = computeSalaryTotals({
+      baseSalary,
+      allowances,
+      deductions,
+      paidAmount,
+    });
+
+    const cleanPeriod = /^\d{4}-\d{2}$/.test(String(payPeriod).trim())
+      ? String(payPeriod).trim()
+      : currentMonthStr();
+
+    const effectivePayDate =
+      totals.paidAmount > 0 ? normalizeDate(paymentDate, todayStr()) : paymentDate ? String(paymentDate).trim() : '';
+
+    const record = await SalaryRecord.findOneAndUpdate(
+      { staffUser: user._id, payPeriod: cleanPeriod },
+      {
+        $set: {
+          staffUser: user._id,
+          staffProfile: sp?._id || null,
+          employeeId: sp?.employeeId || user.username,
+          staffName: user.fullName,
+          staffRole: sp?.staffRole || user.role,
+          designation: sp?.designation || (user.role === 'teacher' ? 'Faculty / Teacher' : 'Accountant'),
+          payPeriod: cleanPeriod,
+          baseSalary: totals.baseSalary,
+          allowances: totals.allowances,
+          deductions: totals.deductions,
+          netSalary: totals.netSalary,
+          paidAmount: totals.paidAmount,
+          balanceDue: totals.balanceDue,
+          status: totals.status,
+          paymentDate: effectivePayDate,
+          paymentMethod,
+          remarks: String(remarks || '').trim(),
+          updatedBy: req.user._id,
+          updatedByName: req.user.fullName,
+        },
+      },
+      { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+
+    return res.status(200).json({
+      message: `Salary record saved for ${user.fullName} (${cleanPeriod}).`,
+      salary: record,
+    });
+  } catch (err) {
+    console.error('Upsert salary record error:', err);
+    return res.status(500).json({ message: 'Failed to save salary record.' });
+  }
+};
