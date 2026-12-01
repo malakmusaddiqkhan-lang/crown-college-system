@@ -29,12 +29,29 @@ function normalizeClassKey(value) {
     .replace(/\s+/g, ' ');
 }
 
+function escapeRegExp(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function buildFlexibleClassRegex(className) {
   const clean = String(className || '').trim();
-  const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  // Allow optional ordinal suffix (st/nd/rd/th) after numbers
+  const escaped = escapeRegExp(clean);
   const flexible = escaped.replace(/(\d+)(?:st|nd|rd|th)?/gi, '$1(?:st|nd|rd|th)?');
   return new RegExp(`^${flexible}$`, 'i');
+}
+
+// Matches assigned classes like "ICS (Part-I)" or "FSc" against student programOrClass
+// values like "Computer Science / ICS (Part-I)" or "FSc Pre-Medical (Part-I)"
+function matchesAssignedClass(studentProgramOrClass, assignedClassName) {
+  const studentNorm = normalizeClassKey(studentProgramOrClass);
+  const assignedNorm = normalizeClassKey(assignedClassName);
+  if (!studentNorm || !assignedNorm) return false;
+  if (studentNorm === assignedNorm) return true;
+
+  // Match as a whole phrase/segment (e.g., after " / " or at start/word boundary)
+  const flexibleAssigned = escapeRegExp(assignedNorm).replace(/(\d+)(?:st|nd|rd|th)?/gi, '$1(?:st|nd|rd|th)?');
+  const segmentRegex = new RegExp(`(?:^|[\\/\\-,|]\\s*|\\b)${flexibleAssigned}(?:$|[\\/\\-,|]|\\b)`, 'i');
+  return segmentRegex.test(studentNorm);
 }
 
 // Helper: find student or staff by barcode code (regNumber or employeeId)
@@ -42,7 +59,7 @@ async function findPersonByCode(rawCode) {
   const code = String(rawCode || '').trim();
   if (!code) return null;
 
-  const exactRegex = new RegExp(`^${code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+  const exactRegex = new RegExp(`^${escapeRegExp(code)}$`, 'i');
 
   const studentProfile = await StudentProfile.findOne({
     $or: [{ 'officeUse.regNumber': exactRegex }, { regNumber: exactRegex }],
@@ -222,7 +239,7 @@ router.get('/', protect, authorizeRoles('admin'), async (req, res) => {
       query.programOrClass = buildFlexibleClassRegex(programOrClass);
     }
     if (search && String(search).trim()) {
-      const rx = new RegExp(String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      const rx = new RegExp(escapeRegExp(String(search).trim()), 'i');
       query.$or = [{ fullName: rx }, { identifierCode: rx }, { programOrClass: rx }];
     }
 
@@ -247,12 +264,12 @@ router.get('/teacher/classes', protect, authorizeRoles('teacher'), async (req, r
       ? staffProfile.assignedSubjects.filter(Boolean)
       : [];
 
-    const allStudents = await StudentProfile.find({}).populate('user', 'fullName');
+    const allStudents = await StudentProfile.find({}).populate('user', 'fullName isActive');
+    const activeStudents = allStudents.filter((s) => s.user && s.user.isActive !== false);
 
     const classesWithCounts = assignedClasses.map((className) => {
-      const targetKey = normalizeClassKey(className);
-      const count = allStudents.filter(
-        (s) => normalizeClassKey(s.programOrClass) === targetKey
+      const count = activeStudents.filter((s) =>
+        matchesAssignedClass(s.programOrClass, className)
       ).length;
       return { className, studentCount: count };
     });
@@ -262,7 +279,7 @@ router.get('/teacher/classes', protect, authorizeRoles('teacher'), async (req, r
       assignedClasses,
       assignedSubjects,
       classesWithCounts,
-      totalAllStudents: allStudents.length,
+      totalAllStudents: activeStudents.length,
     });
   } catch (error) {
     console.error('Teacher classes error:', error);
@@ -288,13 +305,15 @@ router.get('/teacher/class-students', protect, authorizeRoles('teacher'), async 
       return res.status(200).json({ className: '', date: attendanceDate, students: [] });
     }
 
-    const classRegex = buildFlexibleClassRegex(selectedClass);
-    const studentProfiles = await StudentProfile.find({ programOrClass: classRegex }).populate(
+    const allStudentProfiles = await StudentProfile.find({}).populate(
       'user',
-      'fullName username'
+      'fullName username isActive'
+    );
+    const studentProfiles = allStudentProfiles.filter(
+      (sp) => sp.user && sp.user.isActive !== false && matchesAssignedClass(sp.programOrClass, selectedClass)
     );
 
-    const studentUserIds = studentProfiles.filter((sp) => sp.user).map((sp) => sp.user._id);
+    const studentUserIds = studentProfiles.map((sp) => sp.user._id);
     const existingRecords = await Attendance.find({
       userId: { $in: studentUserIds },
       attendanceDate,
@@ -303,7 +322,6 @@ router.get('/teacher/class-students', protect, authorizeRoles('teacher'), async 
     const recordMap = new Map(existingRecords.map((r) => [String(r.userId), r]));
 
     const students = studentProfiles
-      .filter((sp) => sp.user)
       .map((sp) => {
         const existing = recordMap.get(String(sp.user._id));
         return {
@@ -343,14 +361,14 @@ router.post('/teacher/class-submit', protect, authorizeRoles('teacher'), async (
 
     const attendanceDate = normalizeDateInput(date);
     const staffProfile = await StaffProfile.findOne({ user: req.user._id });
-    const assignedKeys = Array.isArray(staffProfile?.assignedClasses)
-      ? staffProfile.assignedClasses.map((c) => normalizeClassKey(c))
+    const assignedClasses = Array.isArray(staffProfile?.assignedClasses)
+      ? staffProfile.assignedClasses.filter(Boolean)
       : [];
 
     if (
       className &&
-      assignedKeys.length > 0 &&
-      !assignedKeys.includes(normalizeClassKey(className))
+      assignedClasses.length > 0 &&
+      !assignedClasses.some((cls) => matchesAssignedClass(cls, className) || matchesAssignedClass(className, cls))
     ) {
       return res.status(403).json({ message: 'You are not assigned to this class.' });
     }
