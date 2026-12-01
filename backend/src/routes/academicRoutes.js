@@ -34,6 +34,29 @@ function buildNormalizedClassPattern(value) {
   return new RegExp(`^${escapeRegex(clean)}$`, 'i');
 }
 
+// Matches short class labels like "ICS (Part-I)" or "FSc" against full student programOrClass
+// values like "Computer Science / ICS (Part-I)" or "FSc Pre-Medical (Part-I)"
+function matchesClassSegment(fullValue, shortValue) {
+  const fullNorm = normalizeClassKey(fullValue);
+  const shortNorm = normalizeClassKey(shortValue);
+  if (!fullNorm || !shortNorm) return false;
+  if (fullNorm === shortNorm) return true;
+
+  const flexibleShort = escapeRegex(shortNorm).replace(
+    /(\d+)(?:st|nd|rd|th)?/gi,
+    '$1(?:st|nd|rd|th)?'
+  );
+  const segmentRegex = new RegExp(
+    `(?:^|[\\/\\-,|]\\s*|\\b)${flexibleShort}(?:$|[\\/\\-,|]|\\b)`,
+    'i'
+  );
+  return segmentRegex.test(fullNorm);
+}
+
+function classesMatch(classA, classB) {
+  return matchesClassSegment(classA, classB) || matchesClassSegment(classB, classA);
+}
+
 async function getStudentProfileForUser(userId) {
   return (
     (await StudentProfile.findOne({ user: userId })) ||
@@ -88,11 +111,11 @@ router.post('/', protect, authorizeRoles('teacher', 'admin'), async (req, res) =
     if (req.user.role === 'teacher') {
       const staffProfile = await getStaffProfileForUser(req.user._id);
       const assignedClasses = Array.isArray(staffProfile?.assignedClasses)
-        ? staffProfile.assignedClasses.map((c) => normalizeClassKey(c)).filter(Boolean)
+        ? staffProfile.assignedClasses.map((c) => String(c).trim()).filter(Boolean)
         : [];
       if (
         assignedClasses.length > 0 &&
-        !assignedClasses.includes(normalizeClassKey(cleanClass))
+        !assignedClasses.some((cls) => classesMatch(cls, cleanClass))
       ) {
         return res.status(403).json({
           message: `You are not assigned to ${cleanClass}. Ask Admin to assign this class to your account.`,
@@ -145,12 +168,16 @@ router.get('/', protect, authorizeRoles('student', 'teacher', 'admin'), async (r
       query.category = String(category);
     }
 
+    let studentClassFilter = '';
+    let teacherAssignedClasses = [];
+    let adminClassFilter = '';
+
     if (req.user.role === 'student') {
       const profile = await getStudentProfileForUser(req.user._id);
       if (!profile || !profile.programOrClass) {
         return res.status(200).json({ items: [], profile: profile || null });
       }
-      query.programOrClass = buildNormalizedClassPattern(profile.programOrClass.trim());
+      studentClassFilter = String(profile.programOrClass).trim();
 
       const studentSection = profile.section ? String(profile.section).trim() : '';
       if (studentSection) {
@@ -161,22 +188,18 @@ router.get('/', protect, authorizeRoles('student', 'teacher', 'admin'), async (r
       }
     } else if (req.user.role === 'teacher') {
       const staffProfile = await getStaffProfileForUser(req.user._id);
-      const assignedClasses = Array.isArray(staffProfile?.assignedClasses)
+      teacherAssignedClasses = Array.isArray(staffProfile?.assignedClasses)
         ? staffProfile.assignedClasses.map((c) => String(c).trim()).filter(Boolean)
         : [];
 
       if (programOrClass && String(programOrClass).trim()) {
-        query.programOrClass = buildNormalizedClassPattern(String(programOrClass).trim());
-      } else if (assignedClasses.length > 0) {
-        query.programOrClass = {
-          $in: assignedClasses.map((cls) => buildNormalizedClassPattern(cls)),
-        };
-      } else {
+        adminClassFilter = String(programOrClass).trim();
+      } else if (teacherAssignedClasses.length === 0) {
         query.createdBy = req.user._id;
       }
     } else if (req.user.role === 'admin') {
       if (programOrClass && String(programOrClass).trim()) {
-        query.programOrClass = buildNormalizedClassPattern(String(programOrClass).trim());
+        adminClassFilter = String(programOrClass).trim();
       }
     }
 
@@ -191,7 +214,18 @@ router.get('/', protect, authorizeRoles('student', 'teacher', 'admin'), async (r
       query.$and = andConditions;
     }
 
-    const items = await AcademicItem.find(query).sort({ createdAt: -1 });
+    let items = await AcademicItem.find(query).sort({ createdAt: -1 });
+
+    if (studentClassFilter) {
+      items = items.filter((it) => classesMatch(it.programOrClass, studentClassFilter));
+    } else if (adminClassFilter) {
+      items = items.filter((it) => classesMatch(it.programOrClass, adminClassFilter));
+    } else if (req.user.role === 'teacher' && teacherAssignedClasses.length > 0) {
+      items = items.filter((it) =>
+        teacherAssignedClasses.some((cls) => classesMatch(it.programOrClass, cls))
+      );
+    }
+
     return res.status(200).json({ items });
   } catch (error) {
     console.error('Fetch academic items error:', error);
