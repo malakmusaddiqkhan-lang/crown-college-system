@@ -54,9 +54,8 @@ export default function TeacherAcademicsSection() {
         });
 
         setSubject((prev) => {
-          if (subList.length === 0) return prev;
-          if (prev && subList.includes(prev)) return prev;
-          return subList[0];
+          if (prev) return prev;
+          return subList[0] || '';
         });
       }
 
@@ -221,28 +220,34 @@ export default function TeacherAcademicsSection() {
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Subject</label>
-            {assignedSubjects.length > 0 ? (
-              <select
-                required
-                value={subject}
-                onChange={(e) => setSubject(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm"
-              >
-                {assignedSubjects.map((sub) => (
-                  <option key={sub} value={sub}>
-                    {sub}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                type="text"
-                required
-                value={subject}
-                onChange={(e) => setSubject(e.target.value)}
-                placeholder="e.g., Physics, Mathematics, English"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
-              />
+            <input
+              type="text"
+              required
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+              placeholder="Type subject or pick below"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
+            />
+            {assignedSubjects.length > 0 && (
+              <div className="flex flex-wrap gap-1 mt-1.5">
+                {assignedSubjects.map((sub) => {
+                  const selected = subject.trim().toLowerCase() === sub.toLowerCase();
+                  return (
+                    <button
+                      key={sub}
+                      type="button"
+                      onClick={() => setSubject(sub)}
+                      className={`px-2 py-0.5 rounded text-[11px] font-semibold border transition ${
+                        selected
+                          ? 'bg-blue-950 text-white border-blue-950'
+                          : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {sub}
+                    </button>
+                  );
+                })}
+              </div>
             )}
           </div>
         </div>
