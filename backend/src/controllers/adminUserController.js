@@ -37,10 +37,14 @@ const createStaffAccount = async (req, res, next) => {
       });
     }
 
+    const exactUsername = String(username).trim();
+    const plainPassword = String(password);
+
     const user = await User.create({
       fullName: String(fullName).trim(),
-      username: String(username).trim().toLowerCase(),
-      password,
+      username: exactUsername,
+      password: plainPassword,
+      portalPassword: plainPassword,
       role,
       email: email ? String(email).trim().toLowerCase() : '',
       phone: phone ? String(phone).trim() : '',
@@ -77,6 +81,7 @@ const createStaffAccount = async (req, res, next) => {
           id: user._id,
           fullName: user.fullName,
           username: user.username,
+          portalPassword: user.portalPassword,
           role: user.role,
           phone: user.phone,
           isActive: user.isActive,
@@ -191,13 +196,20 @@ const resetUserPassword = async (req, res, next) => {
       });
     }
 
-    user.password = newPassword;
+    const plainNewPassword = String(newPassword);
+    user.password = plainNewPassword;
+    user.portalPassword = plainNewPassword;
     user.mustChangePassword = true;
     await user.save();
 
     res.status(200).json({
       success: true,
       message: `Password reset for ${user.username}.`,
+      data: {
+        id: user._id,
+        username: user.username,
+        portalPassword: user.portalPassword,
+      },
     });
   } catch (error) {
     next(error);

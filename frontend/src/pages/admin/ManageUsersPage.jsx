@@ -7,6 +7,8 @@ import {
   CheckCircle2,
   AlertCircle,
   BookMarked,
+  Eye,
+  EyeOff,
   X,
 } from 'lucide-react';
 import PortalLayout from '../../components/layout/PortalLayout';
@@ -58,6 +60,7 @@ const ManageUsersPage = () => {
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [showPasswords, setShowPasswords] = useState(true);
   const [banner, setBanner] = useState({ type: '', text: '' });
 
   // Assign Classes & Subjects modal state for existing teachers
@@ -93,6 +96,7 @@ const ManageUsersPage = () => {
     try {
       const payload = {
         ...form,
+        username: form.username.trim(),
         assignedSubjects: form.assignedSubjects
           .split(',')
           .map((s) => s.trim())
@@ -107,7 +111,7 @@ const ManageUsersPage = () => {
       if (res.data?.success) {
         setBanner({
           type: 'success',
-          text: `${res.data.message} Login ID: ${form.username} | Initial Password: ${form.password}`,
+          text: `${res.data.message} Login ID: ${payload.username} | Password: ${form.password}`,
         });
         setForm(INITIAL_STAFF);
         fetchUsers();
@@ -217,6 +221,7 @@ const ManageUsersPage = () => {
           type: 'success',
           text: `${res.data.message} New Password: ${newPassword}`,
         });
+        fetchUsers();
       }
     } catch (err) {
       setBanner({
@@ -308,7 +313,7 @@ const ManageUsersPage = () => {
                 required
                 value={form.username}
                 onChange={(e) => setForm({ ...form, username: e.target.value })}
-                placeholder="e.g., tariq.ccs"
+                placeholder="e.g., HarisT1"
                 className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
               />
             </div>
@@ -413,13 +418,22 @@ const ManageUsersPage = () => {
           </form>
         </div>
 
-        {/* All Portal Users Table / Mobile Cards */}
+        {/* All Portal Users Table */}
         <div className="bg-white rounded-xl border border-slate-200 p-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
             <h3 className="text-base font-bold text-slate-900">
               All Issued Portal Accounts ({users.length})
             </h3>
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowPasswords((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+              >
+                {showPasswords ? <EyeOff size={13} /> : <Eye size={13} />}
+                <span>{showPasswords ? 'Hide Passwords' : 'Show Passwords'}</span>
+              </button>
+
               <select
                 value={roleFilter}
                 onChange={(e) => setRoleFilter(e.target.value)}
@@ -465,7 +479,7 @@ const ManageUsersPage = () => {
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-slate-600">
                     <th className="py-2.5 px-3 font-semibold">Full Name</th>
-                    <th className="py-2.5 px-3 font-semibold">Login ID</th>
+                    <th className="py-2.5 px-3 font-semibold">Username & Password</th>
                     <th className="py-2.5 px-3 font-semibold">Role</th>
                     <th className="py-2.5 px-3 font-semibold">Assigned Classes & Subjects</th>
                     <th className="py-2.5 px-3 font-semibold">Status</th>
@@ -479,7 +493,21 @@ const ManageUsersPage = () => {
                     return (
                       <tr key={u._id} className="hover:bg-slate-50">
                         <td className="py-2.5 px-3 font-semibold text-slate-900">{u.fullName}</td>
-                        <td className="py-2.5 px-3 font-mono text-slate-700">{u.username}</td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-mono text-xs font-bold text-blue-950">
+                            {u.username}
+                          </div>
+                          <div className="font-mono text-[11px] text-slate-600 mt-0.5">
+                            Pass:{' '}
+                            <span className="font-semibold text-slate-900">
+                              {u.portalPassword
+                                ? showPasswords
+                                  ? u.portalPassword
+                                  : '••••••••'
+                                : 'Use Reset Pass'}
+                            </span>
+                          </div>
+                        </td>
                         <td className="py-2.5 px-3">
                           <StatusBadge label={u.role.toUpperCase()} variant={u.role} />
                         </td>

@@ -9,6 +9,8 @@ const {
 const {
   enrollStudent,
   getStudents,
+  updateStudent,
+  deleteStudent,
   getAdminOverview,
 } = require('../controllers/adminStudentController');
 const { protect, authorizeRoles } = require('../middleware/authMiddleware');
@@ -27,5 +29,8 @@ router.patch('/users/:id/status', toggleUserStatus);
 
 router.post('/students', enrollStudent);
 router.get('/students', getStudents);
+router.put('/students/:id', updateStudent);
+router.patch('/students/:id', updateStudent);
+router.delete('/students/:id', deleteStudent);
 
 module.exports = router;

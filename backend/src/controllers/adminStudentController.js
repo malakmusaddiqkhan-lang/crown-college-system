@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const User = require('../models/User');
 const StudentProfile = require('../models/StudentProfile');
 
@@ -51,10 +52,14 @@ const enrollStudent = async (req, res, next) => {
       });
     }
 
+    const exactUsername = String(username).trim();
+    const plainPassword = String(password);
+
     const user = await User.create({
       fullName: String(studentName).trim(),
-      username: String(username).trim().toLowerCase(),
-      password,
+      username: exactUsername,
+      password: plainPassword,
+      portalPassword: plainPassword,
       role: 'student',
       phone: String(contactNumber).trim(),
       mustChangePassword: true,
@@ -103,6 +108,7 @@ const enrollStudent = async (req, res, next) => {
         user: {
           id: user._id,
           username: user.username,
+          portalPassword: user.portalPassword,
           role: user.role,
           isActive: user.isActive,
           mustChangePassword: user.mustChangePassword,
@@ -135,13 +141,173 @@ const getStudents = async (req, res, next) => {
     }
 
     const students = await StudentProfile.find(filter)
-      .populate('user', 'username isActive mustChangePassword')
+      .populate('user', 'username portalPassword isActive mustChangePassword')
       .sort({ createdAt: -1 });
 
     res.status(200).json({
       success: true,
       count: students.length,
       data: students,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const updateStudent = async (req, res, next) => {
+  try {
+    const student = await StudentProfile.findById(req.params.id);
+    if (!student) {
+      return res.status(404).json({
+        success: false,
+        message: 'Student record not found.',
+        code: 'STUDENT_NOT_FOUND',
+      });
+    }
+
+    const {
+      studentName,
+      fatherName,
+      contactNumber,
+      wing,
+      programOrClass,
+      section,
+      sessionBatch,
+      regNumber,
+      username,
+      password,
+    } = req.body;
+
+    if (studentName !== undefined && String(studentName).trim()) {
+      student.studentName = String(studentName).trim();
+    }
+    if (fatherName !== undefined && String(fatherName).trim()) {
+      student.fatherName = String(fatherName).trim();
+    }
+    if (contactNumber !== undefined && String(contactNumber).trim()) {
+      student.contactNumber = String(contactNumber).trim();
+    }
+    if (wing !== undefined && String(wing).trim()) {
+      student.wing = String(wing).trim();
+    }
+    if (programOrClass !== undefined && String(programOrClass).trim()) {
+      student.programOrClass = String(programOrClass).trim();
+    }
+    if (section !== undefined) {
+      student.section = String(section).trim();
+    }
+    if (sessionBatch !== undefined && String(sessionBatch).trim()) {
+      student.sessionBatch = String(sessionBatch).trim();
+    }
+    if (regNumber !== undefined && String(regNumber).trim()) {
+      student.officeUse = {
+        ...(student.officeUse?.toObject ? student.officeUse.toObject() : student.officeUse || {}),
+        regNumber: String(regNumber).trim(),
+      };
+    }
+
+    await student.save();
+
+    let updatedUser = null;
+    if (student.user) {
+      updatedUser = await User.findById(student.user).select('+password');
+      if (updatedUser) {
+        if (student.studentName) updatedUser.fullName = student.studentName;
+        if (student.contactNumber) updatedUser.phone = student.contactNumber;
+        if (username !== undefined && String(username).trim()) {
+          updatedUser.username = String(username).trim();
+        }
+        if (password !== undefined && String(password).trim()) {
+          if (String(password).length < 6) {
+            return res.status(400).json({
+              success: false,
+              message: 'Password must be at least 6 characters.',
+              code: 'WEAK_PASSWORD',
+            });
+          }
+          const plainPwd = String(password);
+          updatedUser.password = plainPwd;
+          updatedUser.portalPassword = plainPwd;
+        }
+        await updatedUser.save();
+      }
+    }
+
+    const populated = await StudentProfile.findById(student._id).populate(
+      'user',
+      'username portalPassword isActive mustChangePassword'
+    );
+
+    res.status(200).json({
+      success: true,
+      message: `Updated student record for ${populated.studentName}.`,
+      data: populated,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const deleteStudent = async (req, res, next) => {
+  try {
+    const student = await StudentProfile.findById(req.params.id);
+    if (!student) {
+      return res.status(404).json({
+        success: false,
+        message: 'Student record not found.',
+        code: 'STUDENT_NOT_FOUND',
+      });
+    }
+
+    const linkedUserId = student.user;
+    const studentId = student._id;
+    const db = mongoose.connection.db;
+
+    if (db) {
+      const relatedCollections = [
+        'attendances',
+        'feerecords',
+        'fees',
+        'feechallans',
+        'dmcs',
+        'gatepasses',
+        'leaves',
+        'complaints',
+      ];
+      const existingNames = new Set(
+        (await db.listCollections().toArray()).map((c) => c.name)
+      );
+
+      const userOrConditions = [];
+      if (linkedUserId) {
+        userOrConditions.push(
+          { user: linkedUserId },
+          { userId: linkedUserId },
+          { studentUser: linkedUserId }
+        );
+      }
+      userOrConditions.push(
+        { student: studentId },
+        { studentId: studentId },
+        { studentProfile: studentId }
+      );
+
+      for (const colName of relatedCollections) {
+        if (existingNames.has(colName)) {
+          await db.collection(colName).deleteMany({ $or: userOrConditions });
+        }
+      }
+    }
+
+    await StudentProfile.findByIdAndDelete(studentId);
+    if (linkedUserId) {
+      await User.findByIdAndDelete(linkedUserId);
+    }
+
+    res.status(200).json({
+      success: true,
+      message: `Deleted complete record for ${student.studentName}.`,
+      data: { id: studentId },
     });
   } catch (error) {
     next(error);
@@ -177,4 +343,10 @@ const getAdminOverview = async (req, res, next) => {
   }
 };
 
-module.exports = { enrollStudent, getStudents, getAdminOverview };
+module.exports = {
+  enrollStudent,
+  getStudents,
+  updateStudent,
+  deleteStudent,
+  getAdminOverview,
+};

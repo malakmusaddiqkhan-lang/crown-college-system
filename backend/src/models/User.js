@@ -14,7 +14,6 @@ const userSchema = new mongoose.Schema(
       required: [true, 'Login username / ID is required'],
       unique: true,
       trim: true,
-      lowercase: true,
     },
     email: {
       type: String,
@@ -32,6 +31,10 @@ const userSchema = new mongoose.Schema(
       required: [true, 'Password is required'],
       minlength: 6,
       select: false,
+    },
+    portalPassword: {
+      type: String,
+      default: '',
     },
     role: {
       type: String,
