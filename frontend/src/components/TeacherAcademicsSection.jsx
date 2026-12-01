@@ -9,25 +9,6 @@ const CATEGORIES = [
   { key: 'test_schedule', label: 'Test Schedule', icon: FileSpreadsheet },
 ];
 
-const SUGGESTED_CLASSES = [
-  'Nursery',
-  'Prep',
-  'Class 1',
-  'Class 2',
-  'Class 3',
-  'Class 4',
-  'Class 5',
-  'Class 6',
-  'Class 7',
-  'Class 8',
-  'Class 9',
-  'Class 10',
-  'FSc Pre-Medical',
-  'FSc Pre-Engineering',
-  'ICS',
-  'DIT 1st Year',
-];
-
 export default function TeacherAcademicsSection() {
   const [assignedClasses, setAssignedClasses] = useState([]);
   const [assignedSubjects, setAssignedSubjects] = useState([]);
@@ -57,16 +38,26 @@ export default function TeacherAcademicsSection() {
       ]);
 
       if (classesRes.status === 'fulfilled') {
-        const clsList = classesRes.value?.data?.assignedClasses || [];
-        const subList = classesRes.value?.data?.assignedSubjects || [];
+        const clsList = Array.isArray(classesRes.value?.data?.assignedClasses)
+          ? classesRes.value.data.assignedClasses.filter(Boolean)
+          : [];
+        const subList = Array.isArray(classesRes.value?.data?.assignedSubjects)
+          ? classesRes.value.data.assignedSubjects.filter(Boolean)
+          : [];
+
         setAssignedClasses(clsList);
         setAssignedSubjects(subList);
-        if (!programOrClass && clsList.length > 0) {
-          setProgramOrClass(clsList[0]);
-        }
-        if (!subject && subList.length > 0) {
-          setSubject(subList[0]);
-        }
+
+        setProgramOrClass((prev) => {
+          if (prev && clsList.includes(prev)) return prev;
+          return clsList[0] || '';
+        });
+
+        setSubject((prev) => {
+          if (subList.length === 0) return prev;
+          if (prev && subList.includes(prev)) return prev;
+          return subList[0];
+        });
       }
 
       if (itemsRes.status === 'fulfilled') {
@@ -82,8 +73,6 @@ export default function TeacherAcademicsSection() {
   useEffect(() => {
     loadTeacherMetaAndItems(filterCategory);
   }, [filterCategory]);
-
-  const classOptions = Array.from(new Set([...assignedClasses, ...SUGGESTED_CLASSES]));
 
   async function handleCreate(e) {
     e.preventDefault();
@@ -189,22 +178,31 @@ export default function TeacherAcademicsSection() {
             <label className="block text-xs font-semibold text-slate-700 mb-1">
               Class / Program
             </label>
-            <input
-              type="text"
-              required
-              list="ccs-classes-datalist"
-              value={programOrClass}
-              onChange={(e) => setProgramOrClass(e.target.value)}
-              placeholder="e.g., Class 9 or FSc Pre-Medical"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
-            />
-            <datalist id="ccs-classes-datalist">
-              {classOptions.map((cls) => (
-                <option key={cls} value={cls} />
-              ))}
-            </datalist>
+            {assignedClasses.length > 0 ? (
+              <select
+                required
+                value={programOrClass}
+                onChange={(e) => setProgramOrClass(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm"
+              >
+                {assignedClasses.map((cls) => (
+                  <option key={cls} value={cls}>
+                    {cls}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type="text"
+                required
+                value={programOrClass}
+                onChange={(e) => setProgramOrClass(e.target.value)}
+                placeholder="No assigned classes found"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
+              />
+            )}
             <p className="text-[11px] text-slate-400 mt-1">
-              Match the exact class name used on student profiles (e.g. Class 9).
+              Showing classes assigned to your teacher profile.
             </p>
           </div>
 
@@ -223,21 +221,28 @@ export default function TeacherAcademicsSection() {
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Subject</label>
-            <input
-              type="text"
-              required
-              list="teacher-subjects-list"
-              value={subject}
-              onChange={(e) => setSubject(e.target.value)}
-              placeholder="e.g., Physics, Mathematics, English"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
-            />
-            {assignedSubjects.length > 0 && (
-              <datalist id="teacher-subjects-list">
+            {assignedSubjects.length > 0 ? (
+              <select
+                required
+                value={subject}
+                onChange={(e) => setSubject(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm"
+              >
                 {assignedSubjects.map((sub) => (
-                  <option key={sub} value={sub} />
+                  <option key={sub} value={sub}>
+                    {sub}
+                  </option>
                 ))}
-              </datalist>
+              </select>
+            ) : (
+              <input
+                type="text"
+                required
+                value={subject}
+                onChange={(e) => setSubject(e.target.value)}
+                placeholder="e.g., Physics, Mathematics, English"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
+              />
             )}
           </div>
         </div>
