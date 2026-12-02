@@ -87,7 +87,8 @@ export default function AccountantDashboard() {
   const [issueDate, setIssueDate] = useState(todayStr());
   const [dueDate, setDueDate] = useState(todayStr());
   const [lineItems, setLineItems] = useState([
-    { label: 'Monthly Tuition Fee', category: 'Tuition', amount: 3500 },
+    { label: 'Monthly Fee', category: 'Tuition', amount: 3500 },
+    { label: 'Annual Fee', category: 'Other', amount: 0 },
   ]);
   const [previousArrears, setPreviousArrears] = useState(0);
   const [autoCarryForwardDues, setAutoCarryForwardDues] = useState(false);
@@ -236,7 +237,10 @@ export default function AccountantDashboard() {
     if (plan === 'Monthly') {
       setBillingPeriod(currentMonthStr());
       setInstallmentLabel('');
-      setLineItems([{ label: 'Monthly Tuition Fee', category: 'Tuition', amount: 3500 }]);
+      setLineItems([
+        { label: 'Monthly Fee', category: 'Tuition', amount: 3500 },
+        { label: 'Annual Fee', category: 'Other', amount: 0 },
+      ]);
     } else if (plan === 'Installment') {
       setBillingPeriod(`${currentMonthStr()} - Installment 1`);
       setInstallmentLabel('Installment 1 of 3');
@@ -258,7 +262,8 @@ export default function AccountantDashboard() {
         { label: 'Admission Fee', category: 'Admission', amount: 5000 },
         { label: 'Prospectus & Registration Fee', category: 'Registration/Prospectus', amount: 1000 },
         { label: 'Refundable Security Deposit', category: 'Security', amount: 2000 },
-        { label: 'First Month Tuition Fee', category: 'Tuition', amount: 3500 },
+        { label: 'Monthly Fee', category: 'Tuition', amount: 3500 },
+        { label: 'Annual Fee', category: 'Other', amount: 0 },
       ]);
     }
   }
@@ -1014,7 +1019,7 @@ export default function AccountantDashboard() {
                       type="text"
                       value={item.label}
                       onChange={(e) => updateLineItem(idx, 'label', e.target.value)}
-                      placeholder="Fee item name (e.g. Tuition, Admission, Lab)"
+                      placeholder="Fee item name (e.g. Monthly Fee, Annual Fee)"
                       className="sm:col-span-5 rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
                     />
                     <select
