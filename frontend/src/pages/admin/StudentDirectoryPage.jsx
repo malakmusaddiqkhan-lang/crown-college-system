@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Search, Printer, X, Pencil, Trash2, Eye, EyeOff, CheckCircle2, AlertCircle } from 'lucide-react';
 import PortalLayout from '../../components/layout/PortalLayout';
 import StatusBadge from '../../components/common/StatusBadge';
@@ -13,9 +13,11 @@ const StudentDirectoryPage = () => {
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [selectedStudent, setSelectedStudent] = useState(null);
+  const [loadingPrint, setLoadingPrint] = useState(false);
   const [banner, setBanner] = useState({ type: '', text: '' });
   const [showPasswords, setShowPasswords] = useState(true);
   const [deletingId, setDeletingId] = useState('');
+  const abortControllerRef = useRef(null);
 
   // Edit modal state
   const [editingStudent, setEditingStudent] = useState(null);
@@ -34,23 +36,57 @@ const StudentDirectoryPage = () => {
   const [savingEdit, setSavingEdit] = useState(false);
 
   const fetchStudents = async () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
     try {
       setLoading(true);
       const params = {};
       if (wing) params.wing = wing;
       if (search.trim()) params.search = search.trim();
-      const res = await axiosClient.get('/admin/students', { params });
+      const res = await axiosClient.get('/admin/students', {
+        params,
+        signal: controller.signal,
+      });
       if (res.data?.success) setStudents(res.data.data);
     } catch (err) {
-      console.error(err);
+      if (err.name !== 'CanceledError' && err.code !== 'ERR_CANCELED') {
+        console.error(err);
+      }
     } finally {
-      setLoading(false);
+      if (abortControllerRef.current === controller) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     fetchStudents();
+    return () => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+    };
   }, [wing]);
+
+  const handleViewPrint = async (student) => {
+    // Open immediately with list data, then hydrate full profile (including photoUrl)
+    setSelectedStudent(student);
+    setLoadingPrint(true);
+    try {
+      const res = await axiosClient.get(`/admin/students/${student._id}`);
+      if (res.data?.success && res.data.data) {
+        setSelectedStudent(res.data.data);
+      }
+    } catch (err) {
+      console.error('Failed to load full student print profile:', err);
+    } finally {
+      setLoadingPrint(false);
+    }
+  };
 
   const openEditModal = (student) => {
     setEditingStudent(student);
@@ -93,8 +129,14 @@ const StudentDirectoryPage = () => {
       const res = await axiosClient.put(`/admin/students/${editingStudent._id}`, payload);
       if (res.data?.success) {
         setBanner({ type: 'success', text: res.data.message || 'Student record updated.' });
+        if (res.data.data) {
+          setStudents((prev) =>
+            prev.map((item) => (item._id === editingStudent._id ? res.data.data : item))
+          );
+        } else {
+          fetchStudents();
+        }
         setEditingStudent(null);
-        fetchStudents();
       }
     } catch (err) {
       setBanner({
@@ -159,6 +201,7 @@ const StudentDirectoryPage = () => {
             <div className="no-print flex items-center justify-between bg-white p-4 rounded-xl border border-slate-200">
               <p className="text-xs sm:text-sm font-bold text-slate-800">
                 Admission Form Preview: {selectedStudent.studentName} ({selectedStudent.officeUse?.regNumber})
+                {loadingPrint && <span className="ml-2 text-xs font-normal text-slate-500">Loading photo...</span>}
               </p>
               <div className="flex items-center gap-2">
                 <button
@@ -291,7 +334,7 @@ const StudentDirectoryPage = () => {
                         <td className="py-2.5 px-3 text-right space-x-1.5 whitespace-nowrap">
                           <button
                             type="button"
-                            onClick={() => setSelectedStudent(s)}
+                            onClick={() => handleViewPrint(s)}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 hover:bg-slate-100 text-slate-800 font-medium"
                           >
                             <Printer size={12} />

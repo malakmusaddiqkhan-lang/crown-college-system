@@ -140,14 +140,40 @@ const getStudents = async (req, res, next) => {
       ];
     }
 
+    // Exclude heavy photoUrl from list responses and use .lean() for fast serialization
     const students = await StudentProfile.find(filter)
+      .select('-photoUrl')
       .populate('user', 'username portalPassword isActive mustChangePassword')
-      .sort({ createdAt: -1 });
+      .sort({ createdAt: -1 })
+      .lean();
 
     res.status(200).json({
       success: true,
       count: students.length,
       data: students,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const getStudentById = async (req, res, next) => {
+  try {
+    const student = await StudentProfile.findById(req.params.id)
+      .populate('user', 'username portalPassword isActive mustChangePassword')
+      .lean();
+
+    if (!student) {
+      return res.status(404).json({
+        success: false,
+        message: 'Student record not found.',
+        code: 'STUDENT_NOT_FOUND',
+      });
+    }
+
+    res.status(200).json({
+      success: true,
+      data: student,
     });
   } catch (error) {
     next(error);
@@ -233,10 +259,10 @@ const updateStudent = async (req, res, next) => {
       }
     }
 
-    const populated = await StudentProfile.findById(student._id).populate(
-      'user',
-      'username portalPassword isActive mustChangePassword'
-    );
+    const populated = await StudentProfile.findById(student._id)
+      .select('-photoUrl')
+      .populate('user', 'username portalPassword isActive mustChangePassword')
+      .lean();
 
     res.status(200).json({
       success: true,
@@ -316,15 +342,17 @@ const deleteStudent = async (req, res, next) => {
 
 const getAdminOverview = async (req, res, next) => {
   try {
-    const [totalStudents, totalTeachers, totalAccountants, allStudents] = await Promise.all([
+    const [totalStudents, totalTeachers, totalAccountants, wingCounts] = await Promise.all([
       StudentProfile.countDocuments(),
       User.countDocuments({ role: 'teacher' }),
       User.countDocuments({ role: 'accountant' }),
-      StudentProfile.find({}, 'wing'),
+      StudentProfile.aggregate([
+        { $group: { _id: '$wing', count: { $sum: 1 } } },
+      ]),
     ]);
 
-    const wingBreakdown = allStudents.reduce((acc, s) => {
-      acc[s.wing] = (acc[s.wing] || 0) + 1;
+    const wingBreakdown = wingCounts.reduce((acc, item) => {
+      if (item._id) acc[item._id] = item.count;
       return acc;
     }, {});
 
@@ -346,6 +374,7 @@ const getAdminOverview = async (req, res, next) => {
 module.exports = {
   enrollStudent,
   getStudents,
+  getStudentById,
   updateStudent,
   deleteStudent,
   getAdminOverview,

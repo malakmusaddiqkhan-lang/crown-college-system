@@ -9,6 +9,7 @@ const {
 const {
   enrollStudent,
   getStudents,
+  getStudentById,
   updateStudent,
   deleteStudent,
   getAdminOverview,
@@ -29,6 +30,7 @@ router.patch('/users/:id/status', toggleUserStatus);
 
 router.post('/students', enrollStudent);
 router.get('/students', getStudents);
+router.get('/students/:id', getStudentById);
 router.put('/students/:id', updateStudent);
 router.patch('/students/:id', updateStudent);
 router.delete('/students/:id', deleteStudent);

@@ -52,4 +52,11 @@ const studentProfileSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+// Indexes for fast filtering, searching, and sorting
+studentProfileSchema.index({ wing: 1, createdAt: -1 });
+studentProfileSchema.index({ createdAt: -1 });
+studentProfileSchema.index({ programOrClass: 1 });
+studentProfileSchema.index({ studentName: 1 });
+studentProfileSchema.index({ fatherName: 1 });
+
 module.exports = mongoose.model('StudentProfile', studentProfileSchema);

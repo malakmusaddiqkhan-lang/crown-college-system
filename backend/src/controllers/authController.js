@@ -13,8 +13,15 @@ const loginUser = async (req, res, next) => {
       });
     }
 
-    const cleanUsername = String(username).trim().toLowerCase();
-    const user = await User.findOne({ username: cleanUsername }).select('+password');
+    const exactUsername = String(username).trim();
+    let user = await User.findOne({ username: exactUsername }).select('+password');
+
+    if (!user) {
+      const escaped = exactUsername.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      user = await User.findOne({
+        username: { $regex: `^${escaped}$`, $options: 'i' },
+      }).select('+password');
+    }
 
     if (!user || !(await user.matchPassword(password))) {
       return res.status(401).json({
