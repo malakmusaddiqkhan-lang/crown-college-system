@@ -6,6 +6,8 @@ const ExpenseRecord = require('../models/ExpenseRecord');
 const { EXPENSE_CATEGORIES } = require('../models/ExpenseRecord');
 const SalaryRecord = require('../models/SalaryRecord');
 
+const PROGRAM_BUCKETS = ['school', 'fsc', 'dit', 'bpharm'];
+
 function todayStr() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
@@ -21,6 +23,64 @@ function normalizeDate(val, fallback = todayStr()) {
   if (!val || typeof val !== 'string') return fallback;
   const trimmed = val.trim();
   return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : fallback;
+}
+
+function normalizeProgramBucket(val) {
+  const clean = String(val || '').trim().toLowerCase();
+  if (!clean) return '';
+  if (clean === 'bpharm' || clean === 'pharm-b' || clean === 'pharm b' || clean === 'b.pharmacy' || clean === 'b pharmacy' || clean === 'pharmacy') {
+    return 'bpharm';
+  }
+  if (clean === 'dit' || clean.includes('diploma in it') || clean.includes('d.i.t')) {
+    return 'dit';
+  }
+  if (clean === 'fsc' || clean === 'college' || clean.includes('fsc') || clean.includes('ics') || clean.includes('fa') || clean.includes('intermediate') || clean.includes('part-i') || clean.includes('part-ii')) {
+    return 'fsc';
+  }
+  if (clean === 'school') {
+    return 'school';
+  }
+  return '';
+}
+
+function inferProgramBucket({ wing = '', programOrClass = '', title = '', scope = '' } = {}) {
+  const explicit = normalizeProgramBucket(scope);
+  if (explicit) return explicit;
+
+  const combined = `${String(programOrClass || '')} ${String(wing || '')} ${String(title || '')}`.toLowerCase();
+
+  if (
+    /\bpharm[\s-]?b\b/.test(combined) ||
+    /\bb[\s.-]?pharm(?:acy)?\b/.test(combined) ||
+    combined.includes('[bpharm]') ||
+    combined.includes('[pharm-b]') ||
+    combined.includes('[pharmacy]')
+  ) {
+    return 'bpharm';
+  }
+
+  if (
+    /\bd\.?i\.?t\.?\b/.test(combined) ||
+    combined.includes('diploma in it') ||
+    combined.includes('[dit]')
+  ) {
+    return 'dit';
+  }
+
+  if (
+    combined.includes('fsc') ||
+    combined.includes('pre-medical') ||
+    combined.includes('pre-engineering') ||
+    combined.includes('ics') ||
+    combined.includes('intermediate') ||
+    combined.includes('college') ||
+    combined.includes('[fsc]') ||
+    combined.includes('[college]')
+  ) {
+    return 'fsc';
+  }
+
+  return 'school';
 }
 
 function computeChallanTotals(challanDoc) {
@@ -106,26 +166,56 @@ exports.getOverview = async (req, res) => {
       SalaryRecord.find({}).lean(),
     ]);
 
-    // Refresh overdue status in memory for reporting
     const normalizedChallans = challans.map((c) => {
       const totals = computeChallanTotals(c);
-      return { ...c, ...totals };
+      const programBucket = inferProgramBucket({
+        wing: c.wing,
+        programOrClass: c.programOrClass,
+        scope: c.programBucket,
+      });
+      return { ...c, ...totals, programBucket };
     });
 
-    // Extract actual payment receipts across all challans
     const allPayments = [];
+    const revenueByProgram = {
+      school: 0,
+      fsc: 0,
+      dit: 0,
+      bpharm: 0,
+    };
+
     for (const ch of normalizedChallans) {
       for (const p of ch.payments || []) {
+        const payAmt = Number(p.amount) || 0;
+        revenueByProgram[ch.programBucket] =
+          (revenueByProgram[ch.programBucket] || 0) + payAmt;
         allPayments.push({
           ...p,
           challanNumber: ch.challanNumber,
           studentName: ch.studentName,
           regNumber: ch.regNumber,
           programOrClass: ch.programOrClass,
+          programBucket: ch.programBucket,
           billingPlan: ch.billingPlan,
           billingPeriod: ch.billingPeriod,
         });
       }
+    }
+
+    const expensesByProgram = {
+      school: 0,
+      fsc: 0,
+      dit: 0,
+      bpharm: 0,
+    };
+
+    for (const exp of expenses) {
+      const bucket = inferProgramBucket({
+        scope: exp.scope,
+        title: exp.title,
+      });
+      expensesByProgram[bucket] =
+        (expensesByProgram[bucket] || 0) + (Number(exp.amount) || 0);
     }
 
     const totalBilled = normalizedChallans.reduce((s, c) => s + (c.netPayable || 0), 0);
@@ -137,11 +227,9 @@ exports.getOverview = async (req, res) => {
     const totalSalaryObligation = salaries.reduce((s, sal) => s + (Number(sal.netSalary) || 0), 0);
     const totalSalaryPending = salaries.reduce((s, sal) => s + (Number(sal.balanceDue) || 0), 0);
 
-    // Total expenses including paid salaries (and also provide obligation view)
     const totalExpensesWithPaidSalaries = totalOtherExpenses + totalSalaryPaid;
     const netProfit = totalCollectedRevenue - totalExpensesWithPaidSalaries;
 
-    // Selected month breakdown
     const monthPayments = allPayments.filter((p) => String(p.paidOn || '').startsWith(selectedMonth));
     const monthCollected = monthPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
     const monthExpenses = expenses
@@ -154,7 +242,6 @@ exports.getOverview = async (req, res) => {
       .filter((sal) => sal.payPeriod === selectedMonth)
       .reduce((s, sal) => s + (Number(sal.netSalary) || 0), 0);
 
-    // Today's cash vs bank/digital collection
     const today = todayStr();
     const todayPayments = allPayments.filter((p) => p.paidOn === today);
     const todayCollection = todayPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
@@ -163,7 +250,6 @@ exports.getOverview = async (req, res) => {
       .reduce((s, p) => s + (Number(p.amount) || 0), 0);
     const todayNonCash = todayCollection - todayCash;
 
-    // Expense breakdown by category
     const categoryMap = new Map();
     for (const cat of EXPENSE_CATEGORIES) {
       categoryMap.set(cat, 0);
@@ -177,7 +263,6 @@ exports.getOverview = async (req, res) => {
       amount,
     }));
 
-    // Build last 6 months series (ending with selectedMonth) for Revenue vs Expenses + Salaries chart
     const [selYear, selMon] = selectedMonth.split('-').map(Number);
     const monthlySeries = [];
     for (let offset = 5; offset >= 0; offset -= 1) {
@@ -209,7 +294,6 @@ exports.getOverview = async (req, res) => {
       });
     }
 
-    // Challan counts by status & plan
     const statusCounts = { Unpaid: 0, Partial: 0, Paid: 0, Overdue: 0 };
     const planTotals = { Monthly: 0, Installment: 0, Annual: 0, Admission: 0 };
     for (const ch of normalizedChallans) {
@@ -240,6 +324,8 @@ exports.getOverview = async (req, res) => {
         todayCash,
         todayNonCash,
       },
+      revenueByProgram,
+      expensesByProgram,
       statusCounts,
       planTotals,
       expenseByCategory,
@@ -274,8 +360,15 @@ exports.listStudentsForBilling = async (req, res) => {
         regNumber: p.officeUse?.regNumber || '',
         wing: p.wing || '',
         programOrClass: p.programOrClass || '',
+        programBucket: inferProgramBucket({
+          wing: p.wing,
+          programOrClass: p.programOrClass,
+        }),
         section: p.section || '',
         sessionBatch: p.sessionBatch || '',
+        guardianName: p.guardian?.fullName || p.guardianName || p.fatherName || '',
+        guardianPhone:
+          p.guardian?.contactNumber || p.guardianPhone || p.contactNumber || '',
         contactNumber: p.contactNumber || p.guardian?.contactNumber || '',
       }));
 
@@ -308,14 +401,23 @@ exports.listStudentsForBilling = async (req, res) => {
 // GET /api/accountant/challans
 exports.listChallans = async (req, res) => {
   try {
-    const { status, billingPlan, programOrClass, search } = req.query;
+    const { status, billingPlan, programOrClass, programBucket, search } = req.query;
     const docs = await FeeChallan.find({}).sort({ createdAt: -1 }).lean();
 
     let challans = docs.map((d) => ({
       ...d,
       ...computeChallanTotals(d),
+      programBucket: inferProgramBucket({
+        wing: d.wing,
+        programOrClass: d.programOrClass,
+        scope: d.programBucket,
+      }),
     }));
 
+    if (programBucket && PROGRAM_BUCKETS.includes(String(programBucket).trim().toLowerCase())) {
+      const targetBucket = String(programBucket).trim().toLowerCase();
+      challans = challans.filter((c) => c.programBucket === targetBucket);
+    }
     if (status && status !== 'ALL') {
       challans = challans.filter((c) => c.status === status);
     }
@@ -333,7 +435,8 @@ exports.listChallans = async (req, res) => {
           String(c.challanNumber || '').toLowerCase().includes(q) ||
           String(c.studentName || '').toLowerCase().includes(q) ||
           String(c.regNumber || '').toLowerCase().includes(q) ||
-          String(c.billingPeriod || '').toLowerCase().includes(q)
+          String(c.billingPeriod || '').toLowerCase().includes(q) ||
+          String(c.programOrClass || '').toLowerCase().includes(q)
       );
     }
 
@@ -348,10 +451,11 @@ exports.listChallans = async (req, res) => {
 exports.createChallans = async (req, res) => {
   try {
     const {
-      mode = 'single', // 'single' | 'bulk'
+      mode = 'single',
       studentUserId,
       wing,
       programOrClass,
+      programBucket: requestedBucket,
       section,
       billingPlan = 'Monthly',
       billingPeriod,
@@ -438,6 +542,12 @@ exports.createChallans = async (req, res) => {
 
       const discount = Math.max(0, Number(discountAmount) || 0);
       const challanNumber = await generateUniqueChallanNumber();
+      const resolvedProgram = programOrClass || sp.programOrClass || '';
+      const resolvedBucket = inferProgramBucket({
+        wing: wing || sp.wing,
+        programOrClass: resolvedProgram,
+        scope: requestedBucket,
+      });
 
       const draft = {
         lineItems: validItems,
@@ -455,9 +565,10 @@ exports.createChallans = async (req, res) => {
         regNumber: sp.officeUse?.regNumber || 'N/A',
         studentName: sp.studentName || sp.user.fullName,
         fatherName: sp.fatherName || '',
-        wing: sp.wing || '',
-        programOrClass: sp.programOrClass || '',
-        section: sp.section || '',
+        wing: wing || sp.wing || '',
+        programOrClass: resolvedProgram,
+        programBucket: resolvedBucket,
+        section: section || sp.section || '',
         sessionBatch: sp.sessionBatch || '',
         billingPlan,
         billingPeriod: String(billingPeriod).trim(),
@@ -475,7 +586,10 @@ exports.createChallans = async (req, res) => {
         createdByName: req.user.fullName,
       });
 
-      createdChallans.push(doc);
+      createdChallans.push({
+        ...doc.toObject(),
+        programBucket: resolvedBucket,
+      });
     }
 
     return res.status(201).json({
@@ -560,10 +674,18 @@ exports.deleteChallan = async (req, res) => {
 // GET /api/accountant/expenses
 exports.listExpenses = async (req, res) => {
   try {
-    const { category, month, search } = req.query;
+    const { category, month, search, scope } = req.query;
     const docs = await ExpenseRecord.find({}).sort({ expenseDate: -1, createdAt: -1 }).lean();
 
-    let expenses = docs;
+    let expenses = docs.map((d) => ({
+      ...d,
+      scope: inferProgramBucket({ scope: d.scope, title: d.title }),
+    }));
+
+    if (scope && PROGRAM_BUCKETS.includes(String(scope).trim().toLowerCase())) {
+      const targetScope = String(scope).trim().toLowerCase();
+      expenses = expenses.filter((e) => e.scope === targetScope);
+    }
     if (category && category !== 'ALL') {
       expenses = expenses.filter((e) => e.category === category);
     }
@@ -592,6 +714,7 @@ exports.listExpenses = async (req, res) => {
 exports.createExpense = async (req, res) => {
   try {
     const {
+      scope = 'school',
       category,
       title,
       description = '',
@@ -603,7 +726,7 @@ exports.createExpense = async (req, res) => {
     } = req.body;
 
     if (!EXPENSE_CATEGORIES.includes(category)) {
-      return res.status(400).json({ message: 'Please select a valid school expense category.' });
+      return res.status(400).json({ message: 'Please select a valid expense category.' });
     }
     if (!title || !String(title).trim()) {
       return res.status(400).json({ message: 'Expense title is required.' });
@@ -613,9 +736,18 @@ exports.createExpense = async (req, res) => {
       return res.status(400).json({ message: 'Expense amount must be greater than 0.' });
     }
 
+    const cleanScope = inferProgramBucket({ scope, title });
+    const scopeNames = {
+      school: 'School',
+      fsc: 'College / FSc',
+      dit: 'DIT',
+      bpharm: 'Pharm-B',
+    };
+
     const voucherNumber = await generateUniqueVoucherNumber();
     const record = await ExpenseRecord.create({
       voucherNumber,
+      scope: cleanScope,
       category,
       title: String(title).trim(),
       description: String(description || '').trim(),
@@ -629,8 +761,11 @@ exports.createExpense = async (req, res) => {
     });
 
     return res.status(201).json({
-      message: `Expense voucher ${record.voucherNumber} recorded.`,
-      expense: record,
+      message: `${scopeNames[cleanScope] || 'School'} expense voucher ${record.voucherNumber} recorded.`,
+      expense: {
+        ...record.toObject(),
+        scope: cleanScope,
+      },
     });
   } catch (err) {
     console.error('Create expense error:', err);

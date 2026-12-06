@@ -2,6 +2,7 @@ export const ACADEMIC_WINGS = {
   SCHOOL: 'School Wing (Nursery - 10th)',
   INTERMEDIATE: 'Intermediate Wing (FSc / ICS)',
   DIPLOMA: 'Technical Diploma Wing (DIT)',
+  PHARM_B: 'Pharmacy Wing (PHARM:B)',
 };
 
 export const PROGRAMS_BY_WING = {
@@ -31,6 +32,12 @@ export const PROGRAMS_BY_WING = {
     'DIT 1st Year (Semester-I)',
     'DIT 1st Year (Semester-II)',
   ],
+  [ACADEMIC_WINGS.PHARM_B]: [
+    'Pharm-B 1st Year (Semester-I)',
+    'Pharm-B 1st Year (Semester-II)',
+    'Pharm-B 2nd Year (Semester-III)',
+    'Pharm-B 2nd Year (Semester-IV)',
+  ],
 };
 
 export const COLLEGE_OR_DIT_PROGRAMS = [
@@ -42,4 +49,8 @@ export const COLLEGE_OR_DIT_PROGRAMS = [
   'Computer Science / ICS (Part-II)',
   'DIT 1st Year (Semester-I)',
   'DIT 1st Year (Semester-II)',
+  'Pharm-B 1st Year (Semester-I)',
+  'Pharm-B 1st Year (Semester-II)',
+  'Pharm-B 2nd Year (Semester-III)',
+  'Pharm-B 2nd Year (Semester-IV)',
 ];

@@ -27,6 +27,13 @@ const FEE_HEAD_CATEGORIES = [
 
 const PAYMENT_METHODS = ['Cash', 'Bank Transfer', 'JazzCash/Easypaisa', 'Cheque'];
 
+const PROGRAM_INFO = {
+  school: { label: 'School', badge: 'School' },
+  fsc: { label: 'College / FSc', badge: 'College / FSc' },
+  dit: { label: 'DIT', badge: 'DIT' },
+  bpharm: { label: 'Pharm-B', badge: 'Pharm-B' },
+};
+
 function todayStr() {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
@@ -56,10 +63,123 @@ function statusBadgeStyle(status) {
   }
 }
 
+function inferProgramBucket({ wing = '', programOrClass = '', title = '', scope = '' } = {}) {
+  const cleanScope = String(scope || '').trim().toLowerCase();
+  if (['school', 'fsc', 'dit', 'bpharm'].includes(cleanScope)) {
+    return cleanScope;
+  }
+
+  const combined = `${String(programOrClass || '')} ${String(wing || '')} ${String(title || '')}`.toLowerCase();
+
+  if (
+    /\bpharm[\s-]?b\b/.test(combined) ||
+    /\bb[\s.-]?pharm(?:acy)?\b/.test(combined) ||
+    combined.includes('[bpharm]') ||
+    combined.includes('[pharm-b]') ||
+    combined.includes('[pharmacy]')
+  ) {
+    return 'bpharm';
+  }
+
+  if (
+    /\bd\.?i\.?t\.?\b/.test(combined) ||
+    combined.includes('diploma in it') ||
+    combined.includes('[dit]')
+  ) {
+    return 'dit';
+  }
+
+  if (
+    combined.includes('fsc') ||
+    combined.includes('pre-medical') ||
+    combined.includes('pre-engineering') ||
+    combined.includes('ics') ||
+    combined.includes('intermediate') ||
+    combined.includes('college') ||
+    combined.includes('[fsc]') ||
+    combined.includes('[college]')
+  ) {
+    return 'fsc';
+  }
+
+  return 'school';
+}
+
+function normalizeWhatsAppPhone(rawPhone) {
+  if (!rawPhone) return '';
+  let digits = String(rawPhone).replace(/[^\d]/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  }
+  if (digits.startsWith('0') && digits.length === 11) {
+    digits = `92${digits.slice(1)}`;
+  } else if (digits.length === 10 && digits.startsWith('3')) {
+    digits = `92${digits}`;
+  }
+  return digits;
+}
+
+function buildChallanWhatsAppPayload({ challan, student }) {
+  const rawPhone =
+    student?.guardianPhone ||
+    student?.guardian?.contactNumber ||
+    student?.contactNumber ||
+    challan?.guardianPhone ||
+    '';
+  const normalizedPhone = normalizeWhatsAppPhone(rawPhone);
+
+  const itemsText =
+    Array.isArray(challan?.lineItems) && challan.lineItems.length > 0
+      ? challan.lineItems
+          .map((li) => `• ${li.label}: ${formatRs(li.amount)}`)
+          .join('\n')
+      : '• Fee Charges as per Challan';
+
+  const lines = [
+    `*Crown College of Sciences — Fee Challan Notice*`,
+    `Dear ${student?.guardianName || 'Guardian'},`,
+    `A fee challan has been generated for *${challan?.studentName || student?.fullName || 'Student'}*.`,
+    ``,
+    `*Challan #:* ${challan?.challanNumber || 'N/A'}`,
+    `*Reg #:* ${challan?.regNumber || student?.regNumber || 'N/A'}`,
+    `*Class / Program:* ${challan?.programOrClass || student?.programOrClass || '—'}`,
+    `*Billing Plan:* ${challan?.billingPlan || 'Monthly'} (${challan?.billingPeriod || ''})`,
+    ``,
+    `*Fee Breakdown:*`,
+    itemsText,
+    Number(challan?.previousArrears) > 0
+      ? `• Previous Arrears: ${formatRs(challan.previousArrears)}`
+      : null,
+    Number(challan?.discountAmount) > 0
+      ? `• Discount / Scholarship: -${formatRs(challan.discountAmount)}`
+      : null,
+    `*Net Payable:* ${formatRs(challan?.netPayable)}`,
+    `*Balance Due:* ${formatRs(challan?.balanceDue ?? challan?.netPayable)}`,
+    `*Due Date:* ${challan?.dueDate || todayStr()}`,
+    ``,
+    `Please submit the fee on or before the due date. Thank you.`,
+  ].filter(Boolean);
+
+  const message = lines.join('\n');
+  const whatsappUrl = normalizedPhone
+    ? `https://wa.me/${normalizedPhone}?text=${encodeURIComponent(message)}`
+    : `https://wa.me/?text=${encodeURIComponent(message)}`;
+
+  return {
+    rawPhone,
+    normalizedPhone,
+    message,
+    whatsappUrl,
+    studentName: challan?.studentName || student?.fullName || 'Student',
+    challanNumber: challan?.challanNumber || '',
+  };
+}
+
 export default function AccountantDashboard() {
   const { user } = useAuth();
 
-  const [activeTab, setActiveTab] = useState('overview'); // overview | challans | expenses | salaries
+  const [activeTab, setActiveTab] = useState('overview');
   const [selectedMonth, setSelectedMonth] = useState(currentMonthStr());
   const [banner, setBanner] = useState(null);
 
@@ -71,13 +191,16 @@ export default function AccountantDashboard() {
   const [students, setStudents] = useState([]);
   const [challans, setChallans] = useState([]);
   const [loadingChallans, setLoadingChallans] = useState(false);
+  const [challanCategoryTab, setChallanCategoryTab] = useState('ALL'); // ALL | school | fsc | dit | bpharm
   const [challanFilterStatus, setChallanFilterStatus] = useState('ALL');
   const [challanFilterPlan, setChallanFilterPlan] = useState('ALL');
   const [challanSearch, setChallanSearch] = useState('');
 
   // Create Challan form state
   const [challanMode, setChallanMode] = useState('single'); // single | bulk
+  const [studentProgramFilter, setStudentProgramFilter] = useState('ALL'); // ALL | school | fsc | dit | bpharm
   const [studentUserId, setStudentUserId] = useState('');
+  const [challanProgramBucket, setChallanProgramBucket] = useState('fsc');
   const [targetWing, setTargetWing] = useState('');
   const [targetClass, setTargetClass] = useState('');
   const [targetSection, setTargetSection] = useState('');
@@ -95,6 +218,9 @@ export default function AccountantDashboard() {
   const [discountAmount, setDiscountAmount] = useState(0);
   const [discountReason, setDiscountReason] = useState('');
   const [challanRemarks, setChallanRemarks] = useState('');
+  const [autoOpenWhatsApp, setAutoOpenWhatsApp] = useState(true);
+  const [latestChallanWhatsApp, setLatestChallanWhatsApp] = useState(null);
+  const [copiedWhatsApp, setCopiedWhatsApp] = useState(false);
   const [submittingChallan, setSubmittingChallan] = useState(false);
 
   // Record Payment modal state
@@ -109,7 +235,7 @@ export default function AccountantDashboard() {
   // Print Challan / Receipt modal state
   const [printChallan, setPrintChallan] = useState(null);
 
-  // Expenses state
+  // Expenses state across school | fsc | dit | bpharm
   const [expenses, setExpenses] = useState([]);
   const [loadingExpenses, setLoadingExpenses] = useState(false);
   const [expenseFilterCategory, setExpenseFilterCategory] = useState('ALL');
@@ -131,11 +257,68 @@ export default function AccountantDashboard() {
   const [salarySearch, setSalarySearch] = useState('');
   const [savingSalaryId, setSavingSalaryId] = useState(null);
 
+  const isExpenseTab = [
+    'school-expenses',
+    'college-expenses',
+    'dit-expenses',
+    'bpharm-expenses',
+    'expenses',
+  ].includes(activeTab);
+
+  const currentExpenseScope = useMemo(() => {
+    if (activeTab === 'college-expenses') return 'fsc';
+    if (activeTab === 'dit-expenses') return 'dit';
+    if (activeTab === 'bpharm-expenses') return 'bpharm';
+    return 'school';
+  }, [activeTab]);
+
+  const currentExpenseLabel = useMemo(() => {
+    const names = {
+      school: 'School Expense',
+      fsc: 'College / FSc Expense',
+      dit: 'DIT Expense',
+      bpharm: 'Pharm-B Expense',
+    };
+    return names[currentExpenseScope] || 'School Expense';
+  }, [currentExpenseScope]);
+
+  const selectableStudents = useMemo(() => {
+    if (studentProgramFilter === 'ALL') return students;
+    return students.filter(
+      (s) =>
+        (s.programBucket ||
+          inferProgramBucket({ wing: s.wing, programOrClass: s.programOrClass })) ===
+        studentProgramFilter
+    );
+  }, [students, studentProgramFilter]);
+
+  useEffect(() => {
+    if (challanMode !== 'single' || selectableStudents.length === 0) return;
+    const stillExists = selectableStudents.some(
+      (s) => String(s.studentUserId) === String(studentUserId)
+    );
+    if (!stillExists) {
+      setStudentUserId(String(selectableStudents[0].studentUserId));
+    }
+  }, [challanMode, selectableStudents, studentUserId]);
+
+  useEffect(() => {
+    if (challanMode !== 'single') return;
+    const selected = students.find((s) => String(s.studentUserId) === String(studentUserId));
+    if (selected) {
+      setChallanProgramBucket(
+        selected.programBucket ||
+          inferProgramBucket({ wing: selected.wing, programOrClass: selected.programOrClass })
+      );
+    }
+  }, [challanMode, studentUserId, students]);
+
   const allClassOptions = useMemo(() => {
     if (targetWing && PROGRAMS_BY_WING[targetWing]) {
       return PROGRAMS_BY_WING[targetWing];
     }
-    return Object.values(PROGRAMS_BY_WING).flat();
+    const base = Object.values(PROGRAMS_BY_WING).flat();
+    return Array.from(new Set([...base, 'DIT', 'Pharm-B']));
   }, [targetWing]);
 
   const loadOverview = useCallback(async () => {
@@ -220,10 +403,10 @@ export default function AccountantDashboard() {
   }, [activeTab, loadChallansAndStudents]);
 
   useEffect(() => {
-    if (activeTab === 'expenses' || activeTab === 'overview') {
+    if (isExpenseTab || activeTab === 'overview') {
       loadExpenses();
     }
-  }, [activeTab, loadExpenses]);
+  }, [isExpenseTab, activeTab, loadExpenses]);
 
   useEffect(() => {
     if (activeTab === 'salaries' || activeTab === 'overview') {
@@ -231,7 +414,6 @@ export default function AccountantDashboard() {
     }
   }, [activeTab, loadSalaries]);
 
-  // Preset templates for Swat school/college billing plans
   function applyBillingPlanPreset(plan) {
     setBillingPlan(plan);
     if (plan === 'Monthly') {
@@ -291,16 +473,61 @@ export default function AccountantDashboard() {
     return { itemsTotal, arrears, discount, gross, net };
   }, [lineItems, previousArrears, discountAmount]);
 
+  const filteredChallans = useMemo(() => {
+    if (challanCategoryTab === 'ALL') return challans;
+    return challans.filter(
+      (c) =>
+        (c.programBucket ||
+          inferProgramBucket({ wing: c.wing, programOrClass: c.programOrClass })) ===
+        challanCategoryTab
+    );
+  }, [challans, challanCategoryTab]);
+
+  function openWhatsAppForChallan(challan) {
+    const matchedStudent =
+      students.find((s) => String(s.studentUserId) === String(challan?.studentUser)) ||
+      students.find((s) => String(s.studentUserId) === String(studentUserId)) ||
+      null;
+    const payload = buildChallanWhatsAppPayload({ challan, student: matchedStudent });
+    setLatestChallanWhatsApp(payload);
+    setCopiedWhatsApp(false);
+    if (payload.whatsappUrl) {
+      window.open(payload.whatsappUrl, '_blank', 'noopener,noreferrer');
+    }
+  }
+
+  async function handleCopyWhatsAppMessage(text) {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedWhatsApp(true);
+      setTimeout(() => setCopiedWhatsApp(false), 2000);
+    } catch {
+      setCopiedWhatsApp(false);
+    }
+  }
+
   async function handleCreateChallan(e) {
     e.preventDefault();
     setSubmittingChallan(true);
     setBanner(null);
     try {
+      const fallbackProgramByBucket = {
+        school: targetClass || 'School',
+        fsc: targetClass || 'FSc',
+        dit: targetClass || 'DIT',
+        bpharm: targetClass || 'Pharm-B',
+      };
+      const effectiveProgram =
+        targetClass ||
+        (challanMode === 'bulk' ? fallbackProgramByBucket[challanProgramBucket] || '' : '');
+
       const res = await axiosClient.post('/accountant/challans', {
         mode: challanMode,
         studentUserId,
         wing: targetWing,
-        programOrClass: targetClass,
+        programOrClass: effectiveProgram,
+        programBucket: challanProgramBucket,
         section: targetSection,
         billingPlan,
         billingPeriod,
@@ -315,6 +542,22 @@ export default function AccountantDashboard() {
         remarks: challanRemarks,
       });
       setBanner({ type: 'success', text: res.data?.message || 'Challan generated.' });
+
+      const createdList = res.data?.challans || [];
+      if (challanMode === 'single' && createdList.length === 1) {
+        const matchedStudent =
+          students.find((s) => String(s.studentUserId) === String(studentUserId)) || null;
+        const waPayload = buildChallanWhatsAppPayload({
+          challan: createdList[0],
+          student: matchedStudent,
+        });
+        setLatestChallanWhatsApp(waPayload);
+        setCopiedWhatsApp(false);
+        if (autoOpenWhatsApp && waPayload.whatsappUrl) {
+          window.open(waPayload.whatsappUrl, '_blank', 'noopener,noreferrer');
+        }
+      }
+
       await Promise.all([loadChallansAndStudents(), loadOverview()]);
     } catch (err) {
       setBanner({
@@ -380,9 +623,22 @@ export default function AccountantDashboard() {
     setSavingExpense(true);
     setBanner(null);
     try {
+      const scopeTagMap = {
+        school: '[School]',
+        fsc: '[College/FSc]',
+        dit: '[DIT]',
+        bpharm: '[Pharm-B]',
+      };
+      const scopeTag = scopeTagMap[currentExpenseScope] || '[School]';
+      const trimmedTitle = expTitle.trim();
+      const formattedTitle = trimmedTitle.toLowerCase().startsWith(scopeTag.toLowerCase())
+        ? trimmedTitle
+        : `${scopeTag} ${trimmedTitle}`;
+
       const res = await axiosClient.post('/accountant/expenses', {
+        scope: currentExpenseScope,
         category: expCategory,
-        title: expTitle,
+        title: formattedTitle,
         vendorOrPayee: expVendor,
         amount: Number(expAmount),
         expenseDate: expDate,
@@ -390,7 +646,10 @@ export default function AccountantDashboard() {
         receiptRef: expReceiptRef,
         description: expDescription,
       });
-      setBanner({ type: 'success', text: res.data?.message || 'Expense recorded.' });
+      setBanner({
+        type: 'success',
+        text: res.data?.message || `${currentExpenseLabel} recorded.`,
+      });
       setExpTitle('');
       setExpVendor('');
       setExpAmount('');
@@ -400,7 +659,7 @@ export default function AccountantDashboard() {
     } catch (err) {
       setBanner({
         type: 'error',
-        text: err.response?.data?.message || 'Failed to save expense.',
+        text: err.response?.data?.message || `Failed to save ${currentExpenseLabel.toLowerCase()}.`,
       });
     } finally {
       setSavingExpense(false);
@@ -479,6 +738,13 @@ export default function AccountantDashboard() {
     );
   }, [salaryRoster, salarySearch]);
 
+  const scopedExpenses = useMemo(() => {
+    return expenses.filter((exp) => {
+      const expScope = inferProgramBucket({ scope: exp.scope, title: exp.title });
+      return expScope === currentExpenseScope;
+    });
+  }, [expenses, currentExpenseScope]);
+
   const kpis = overview?.kpis || {
     totalCollectedRevenue: 0,
     totalStudentDues: 0,
@@ -494,6 +760,20 @@ export default function AccountantDashboard() {
     todayCollection: 0,
     todayCash: 0,
     todayNonCash: 0,
+  };
+
+  const revenueByProgram = overview?.revenueByProgram || {
+    school: 0,
+    fsc: 0,
+    dit: 0,
+    bpharm: 0,
+  };
+
+  const expensesByProgram = overview?.expensesByProgram || {
+    school: 0,
+    fsc: 0,
+    dit: 0,
+    bpharm: 0,
   };
 
   const monthlySeries = overview?.monthlySeries || [];
@@ -512,7 +792,7 @@ export default function AccountantDashboard() {
               Welcome, {user?.fullName}
             </h2>
             <p className="text-xs sm:text-sm text-slate-600">
-              Accountant Portal (<span className="font-mono font-semibold">{user?.username}</span>) — Fee Challans (Monthly, Installments, Annual & Admission), School Expenses, Staff & Teacher Salaries, and Profit/Loss Ledger.
+              Accountant Portal (<span className="font-mono font-semibold">{user?.username}</span>) — School, College/FSc, DIT & Pharm-B Challans and Expenses, Teacher & Staff Salaries, and Profit/Loss Ledger.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -531,15 +811,18 @@ export default function AccountantDashboard() {
           {[
             { id: 'overview', label: 'Finance Overview & Chart' },
             { id: 'challans', label: 'Student Fee Challans' },
-            { id: 'expenses', label: 'School Expenses' },
+            { id: 'school-expenses', label: 'School Expenses' },
+            { id: 'college-expenses', label: 'College / FSc Expenses' },
+            { id: 'dit-expenses', label: 'DIT Expenses' },
+            { id: 'bpharm-expenses', label: 'Pharm-B Expenses' },
             { id: 'salaries', label: 'Teacher & Staff Salaries' },
           ].map((tab) => (
             <button
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`rounded-lg px-4 py-2 text-xs sm:text-sm font-semibold border transition ${
-                activeTab === tab.id
+              className={`rounded-lg px-3.5 py-2 text-xs sm:text-sm font-semibold border transition ${
+                activeTab === tab.id || (tab.id === 'school-expenses' && activeTab === 'expenses')
                   ? 'bg-blue-950 text-white border-blue-950'
                   : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
               }`}
@@ -571,7 +854,7 @@ export default function AccountantDashboard() {
         {/* ================= TAB 1: OVERVIEW & REVENUE VS EXPENSES CHART ================= */}
         {activeTab === 'overview' && (
           <div className="space-y-5">
-            {/* KPI Cards */}
+            {/* Main KPI Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="bg-white rounded-xl border border-slate-200 p-4">
                 <p className="text-xs font-semibold uppercase text-slate-500">
@@ -581,13 +864,16 @@ export default function AccountantDashboard() {
                   {formatRs(kpis.totalCollectedRevenue)}
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
-                  Pending Student Dues: <span className="font-semibold text-amber-700">{formatRs(kpis.totalStudentDues)}</span>
+                  Pending Student Dues:{' '}
+                  <span className="font-semibold text-amber-700">
+                    {formatRs(kpis.totalStudentDues)}
+                  </span>
                 </p>
               </div>
 
               <div className="bg-white rounded-xl border border-slate-200 p-4">
                 <p className="text-xs font-semibold uppercase text-slate-500">
-                  School Operating Expenses
+                  Total Operating Expenses
                 </p>
                 <p className="mt-1 text-xl font-bold text-slate-800">
                   {formatRs(kpis.totalOtherExpenses)}
@@ -605,7 +891,10 @@ export default function AccountantDashboard() {
                   {formatRs(kpis.totalSalaryPaid)}
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
-                  Pending Payroll: <span className="font-semibold text-red-700">{formatRs(kpis.totalSalaryPending)}</span>
+                  Pending Payroll:{' '}
+                  <span className="font-semibold text-red-700">
+                    {formatRs(kpis.totalSalaryPending)}
+                  </span>
                 </p>
               </div>
 
@@ -626,6 +915,51 @@ export default function AccountantDashboard() {
               </div>
             </div>
 
+            {/* Program-wise Collected Revenue & Expenses Breakdown */}
+            <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2.5">
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold text-slate-800">
+                    Revenue & Expenses by Program (School, College / FSc, DIT & Pharm-B)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Collected fee revenue and recorded expenses separated per wing/program alongside overall totals.
+                  </p>
+                </div>
+                <span className="text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full">
+                  Total Revenue: {formatRs(kpis.totalCollectedRevenue)}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                {[
+                  { key: 'school', title: 'School' },
+                  { key: 'fsc', title: 'College / FSc' },
+                  { key: 'dit', title: 'DIT' },
+                  { key: 'bpharm', title: 'Pharm-B' },
+                ].map((prog) => (
+                  <div
+                    key={prog.key}
+                    className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-1.5"
+                  >
+                    <p className="text-xs font-bold uppercase text-blue-950">{prog.title}</p>
+                    <p className="text-xs text-slate-600 flex justify-between">
+                      <span>Collected Revenue:</span>
+                      <span className="font-bold text-emerald-700">
+                        {formatRs(revenueByProgram[prog.key] || 0)}
+                      </span>
+                    </p>
+                    <p className="text-xs text-slate-600 flex justify-between">
+                      <span>Recorded Expenses:</span>
+                      <span className="font-bold text-rose-700">
+                        {formatRs(expensesByProgram[prog.key] || 0)}
+                      </span>
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+
             {/* Today's Cash/Bank + Selected Month Summary */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="bg-white rounded-xl border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
@@ -639,10 +973,16 @@ export default function AccountantDashboard() {
                 </div>
                 <div className="text-xs text-slate-600 space-y-0.5 text-right">
                   <p>
-                    Cash in Hand: <span className="font-semibold text-slate-800">{formatRs(kpis.todayCash)}</span>
+                    Cash in Hand:{' '}
+                    <span className="font-semibold text-slate-800">
+                      {formatRs(kpis.todayCash)}
+                    </span>
                   </p>
                   <p>
-                    Bank / Digital: <span className="font-semibold text-slate-800">{formatRs(kpis.todayNonCash)}</span>
+                    Bank / Digital:{' '}
+                    <span className="font-semibold text-slate-800">
+                      {formatRs(kpis.todayNonCash)}
+                    </span>
                   </p>
                 </div>
               </div>
@@ -662,7 +1002,10 @@ export default function AccountantDashboard() {
                 </div>
                 <div className="text-xs text-slate-600 space-y-0.5 text-right">
                   <p>
-                    Collected: <span className="font-semibold text-emerald-700">{formatRs(kpis.monthCollected)}</span>
+                    Collected:{' '}
+                    <span className="font-semibold text-emerald-700">
+                      {formatRs(kpis.monthCollected)}
+                    </span>
                   </p>
                   <p>
                     Expenses + Salaries:{' '}
@@ -679,7 +1022,7 @@ export default function AccountantDashboard() {
               <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
                 <div>
                   <h3 className="text-sm sm:text-base font-bold text-slate-800">
-                    Revenue vs. Total Expenses (School Expenses + Teacher & Staff Salaries)
+                    Revenue vs. Total Expenses (School, College/FSc, DIT & Pharm-B Expenses + Salaries)
                   </h3>
                   <p className="text-xs text-slate-500">
                     6-month comparison showing collected fee revenue against combined operating expenses and paid salaries.
@@ -758,11 +1101,14 @@ export default function AccountantDashboard() {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
               <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
                 <h3 className="text-sm sm:text-base font-bold text-slate-800">
-                  School Expense Breakdown by Category
+                  Expense Breakdown by Category
                 </h3>
                 <div className="divide-y">
                   {(overview?.expenseByCategory || []).map((row) => (
-                    <div key={row.category} className="py-2.5 flex items-center justify-between text-xs sm:text-sm">
+                    <div
+                      key={row.category}
+                      className="py-2.5 flex items-center justify-between text-xs sm:text-sm"
+                    >
                       <span className="text-slate-700 font-medium">{row.category}</span>
                       <span className="font-bold text-slate-900">{formatRs(row.amount)}</span>
                     </div>
@@ -807,6 +1153,55 @@ export default function AccountantDashboard() {
         {/* ================= TAB 2: STUDENT FEE CHALLANS ================= */}
         {activeTab === 'challans' && (
           <div className="space-y-5">
+            {/* Guardian WhatsApp Quick Action Bar after Challan Generation */}
+            {latestChallanWhatsApp && (
+              <div className="bg-emerald-50/70 rounded-xl border border-emerald-300 p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs sm:text-sm font-bold text-emerald-950">
+                      Guardian WhatsApp Ready — {latestChallanWhatsApp.studentName} (
+                      {latestChallanWhatsApp.challanNumber})
+                    </h4>
+                    <p className="text-xs text-emerald-900">
+                      Guardian Number:{' '}
+                      <span className="font-mono font-semibold">
+                        {latestChallanWhatsApp.normalizedPhone ||
+                          latestChallanWhatsApp.rawPhone ||
+                          'Not found (opens WhatsApp contact picker)'}
+                      </span>
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href={latestChallanWhatsApp.whatsappUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="rounded-lg bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
+                    >
+                      Open Guardian WhatsApp
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyWhatsAppMessage(latestChallanWhatsApp.message)}
+                      className="rounded-lg border border-emerald-300 bg-white px-3 py-1.5 text-xs font-semibold text-emerald-950 hover:bg-emerald-100"
+                    >
+                      {copiedWhatsApp ? 'Copied!' : 'Copy Message'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLatestChallanWhatsApp(null)}
+                      className="text-xs font-bold text-emerald-900 px-2 py-1"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+                <pre className="whitespace-pre-wrap font-sans text-xs bg-white/90 border border-emerald-200 rounded-lg p-2.5 text-slate-800">
+                  {latestChallanWhatsApp.message}
+                </pre>
+              </div>
+            )}
+
             {/* Generate Challan Form */}
             <form
               onSubmit={handleCreateChallan}
@@ -815,7 +1210,7 @@ export default function AccountantDashboard() {
               <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
                 <div>
                   <h3 className="text-sm sm:text-base font-bold text-slate-800">
-                    Generate Student Fee Challan (Monthly, Installments, Annual & Admission)
+                    Generate Student Fee Challan (School, College/FSc, DIT & Pharm-B)
                   </h3>
                   <p className="text-xs text-slate-500">
                     Create fee challans for individual students or bulk-generate for a wing/class/section.
@@ -864,7 +1259,23 @@ export default function AccountantDashboard() {
 
               {/* Target Selection */}
               {challanMode === 'single' ? (
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Student Program Filter
+                    </label>
+                    <select
+                      value={studentProgramFilter}
+                      onChange={(e) => setStudentProgramFilter(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
+                    >
+                      <option value="ALL">All Programs</option>
+                      <option value="school">School</option>
+                      <option value="fsc">College / FSc</option>
+                      <option value="dit">DIT</option>
+                      <option value="bpharm">Pharm-B</option>
+                    </select>
+                  </div>
                   <div className="md:col-span-2">
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
                       Select Student
@@ -874,7 +1285,7 @@ export default function AccountantDashboard() {
                       onChange={(e) => setStudentUserId(e.target.value)}
                       className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
                     >
-                      {students.map((st) => (
+                      {selectableStudents.map((st) => (
                         <option key={st.studentUserId} value={st.studentUserId}>
                           {st.regNumber} — {st.fullName} ({st.programOrClass}
                           {st.section ? ` - ${st.section}` : ''})
@@ -897,7 +1308,22 @@ export default function AccountantDashboard() {
                   </div>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Program Bucket
+                    </label>
+                    <select
+                      value={challanProgramBucket}
+                      onChange={(e) => setChallanProgramBucket(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
+                    >
+                      <option value="school">School</option>
+                      <option value="fsc">College / FSc</option>
+                      <option value="dit">DIT</option>
+                      <option value="bpharm">Pharm-B</option>
+                    </select>
+                  </div>
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
                       Wing (Optional)
@@ -1119,26 +1545,59 @@ export default function AccountantDashboard() {
                     {formatRs(draftChallanSummary.net)}
                   </span>
                 </div>
-                <button
-                  type="submit"
-                  disabled={submittingChallan}
-                  className="rounded-lg bg-blue-950 px-5 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-blue-900 disabled:opacity-60"
-                >
-                  {submittingChallan
-                    ? 'Generating...'
-                    : challanMode === 'bulk'
-                    ? 'Generate Bulk Challans'
-                    : 'Generate Challan'}
-                </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  {challanMode === 'single' && (
+                    <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={autoOpenWhatsApp}
+                        onChange={(e) => setAutoOpenWhatsApp(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      <span>Auto-open Guardian WhatsApp</span>
+                    </label>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={submittingChallan}
+                    className="rounded-lg bg-blue-950 px-5 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-blue-900 disabled:opacity-60"
+                  >
+                    {submittingChallan
+                      ? 'Generating...'
+                      : challanMode === 'bulk'
+                      ? 'Generate Bulk Challans'
+                      : 'Generate Challan'}
+                  </button>
+                </div>
               </div>
             </form>
 
-            {/* Challans Ledger & Filters */}
+            {/* Challans Ledger, Program Category Switcher & Filters */}
             <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <h3 className="text-sm sm:text-base font-bold text-slate-800">
-                  Issued Fee Challans ({challans.length})
-                </h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  {[
+                    { id: 'ALL', label: 'All Challans' },
+                    { id: 'school', label: 'School Challans' },
+                    { id: 'fsc', label: 'College / FSc Challans' },
+                    { id: 'dit', label: 'DIT Challans' },
+                    { id: 'bpharm', label: 'Pharm-B Challans' },
+                  ].map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => setChallanCategoryTab(cat.id)}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-semibold border transition ${
+                        challanCategoryTab === cat.id
+                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+
                 <div className="flex flex-wrap gap-2">
                   <input
                     type="text"
@@ -1178,6 +1637,7 @@ export default function AccountantDashboard() {
                     <tr className="border-b bg-slate-50 text-xs uppercase text-slate-600">
                       <th className="py-2.5 px-3">Challan #</th>
                       <th className="py-2.5 px-3">Student</th>
+                      <th className="py-2.5 px-3">Program</th>
                       <th className="py-2.5 px-3">Plan & Period</th>
                       <th className="py-2.5 px-3">Payable</th>
                       <th className="py-2.5 px-3">Paid</th>
@@ -1189,77 +1649,97 @@ export default function AccountantDashboard() {
                   <tbody className="divide-y">
                     {loadingChallans ? (
                       <tr>
-                        <td colSpan="8" className="py-6 text-center text-slate-500">
+                        <td colSpan="9" className="py-6 text-center text-slate-500">
                           Loading fee challans...
                         </td>
                       </tr>
-                    ) : challans.length === 0 ? (
+                    ) : filteredChallans.length === 0 ? (
                       <tr>
-                        <td colSpan="8" className="py-6 text-center text-slate-500">
-                          No fee challans match the selected filter.
+                        <td colSpan="9" className="py-6 text-center text-slate-500">
+                          No fee challans match the selected category or filter.
                         </td>
                       </tr>
                     ) : (
-                      challans.map((ch) => (
-                        <tr key={ch._id} className="hover:bg-slate-50">
-                          <td className="py-2.5 px-3 font-mono text-xs font-semibold">
-                            {ch.challanNumber}
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <p className="font-semibold text-slate-800">{ch.studentName}</p>
-                            <p className="text-xs text-slate-500">
-                              {ch.regNumber} • {ch.programOrClass}
-                            </p>
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <span className="font-semibold text-blue-900">{ch.billingPlan}</span>
-                            <p className="text-xs text-slate-500">{ch.billingPeriod}</p>
-                          </td>
-                          <td className="py-2.5 px-3 font-semibold">{formatRs(ch.netPayable)}</td>
-                          <td className="py-2.5 px-3 text-emerald-700 font-semibold">
-                            {formatRs(ch.paidAmount)}
-                          </td>
-                          <td className="py-2.5 px-3 text-rose-700 font-bold">
-                            {formatRs(ch.balanceDue)}
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <span
-                              className={`inline-block rounded-full border px-2.5 py-0.5 text-xs font-semibold ${statusBadgeStyle(
-                                ch.status
-                              )}`}
-                            >
-                              {ch.status}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <div className="flex flex-wrap gap-1.5">
-                              {ch.balanceDue > 0 && (
+                      filteredChallans.map((ch) => {
+                        const bucket =
+                          ch.programBucket ||
+                          inferProgramBucket({
+                            wing: ch.wing,
+                            programOrClass: ch.programOrClass,
+                          });
+                        return (
+                          <tr key={ch._id} className="hover:bg-slate-50">
+                            <td className="py-2.5 px-3 font-mono text-xs font-semibold">
+                              {ch.challanNumber}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <p className="font-semibold text-slate-800">{ch.studentName}</p>
+                              <p className="text-xs text-slate-500">
+                                {ch.regNumber} • {ch.programOrClass}
+                              </p>
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <span className="inline-block rounded-md bg-blue-50 text-blue-950 border border-blue-200 px-2 py-0.5 text-xs font-semibold">
+                                {PROGRAM_INFO[bucket]?.badge || 'School'}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <span className="font-semibold text-blue-900">{ch.billingPlan}</span>
+                              <p className="text-xs text-slate-500">{ch.billingPeriod}</p>
+                            </td>
+                            <td className="py-2.5 px-3 font-semibold">{formatRs(ch.netPayable)}</td>
+                            <td className="py-2.5 px-3 text-emerald-700 font-semibold">
+                              {formatRs(ch.paidAmount)}
+                            </td>
+                            <td className="py-2.5 px-3 text-rose-700 font-bold">
+                              {formatRs(ch.balanceDue)}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <span
+                                className={`inline-block rounded-full border px-2.5 py-0.5 text-xs font-semibold ${statusBadgeStyle(
+                                  ch.status
+                                )}`}
+                              >
+                                {ch.status}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="flex flex-wrap gap-1.5">
+                                {ch.balanceDue > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openPaymentModal(ch)}
+                                    className="rounded-md bg-emerald-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-800"
+                                  >
+                                    Collect Fee
+                                  </button>
+                                )}
                                 <button
                                   type="button"
-                                  onClick={() => openPaymentModal(ch)}
-                                  className="rounded-md bg-emerald-700 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-800"
+                                  onClick={() => openWhatsAppForChallan(ch)}
+                                  className="rounded-md border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
                                 >
-                                  Collect Fee
+                                  WhatsApp
                                 </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => setPrintChallan(ch)}
-                                className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                              >
-                                Print
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteChallan(ch._id)}
-                                className="rounded-md border border-red-200 bg-red-50 px-2 py-1 text-xs font-semibold text-red-700 hover:bg-red-100"
-                              >
-                                Del
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))
+                                <button
+                                  type="button"
+                                  onClick={() => setPrintChallan(ch)}
+                                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                                >
+                                  Print
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteChallan(ch._id)}
+                                  className="rounded-md border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100"
+                                >
+                                  Del
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -1268,15 +1748,15 @@ export default function AccountantDashboard() {
           </div>
         )}
 
-        {/* ================= TAB 3: SCHOOL EXPENSES ================= */}
-        {activeTab === 'expenses' && (
+        {/* ================= TAB 3: CATEGORY EXPENSES (SCHOOL / COLLEGE-FSC / DIT / PHARM-B) ================= */}
+        {isExpenseTab && (
           <div className="space-y-5">
             <form
               onSubmit={handleCreateExpense}
               className="bg-white rounded-xl border border-slate-200 p-5 space-y-4"
             >
               <h3 className="text-sm sm:text-base font-bold text-slate-800 border-b pb-3">
-                Record School Expense (Categorized)
+                Record {currentExpenseLabel} (Categorized)
               </h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div>
@@ -1304,7 +1784,15 @@ export default function AccountantDashboard() {
                     required
                     value={expTitle}
                     onChange={(e) => setExpTitle(e.target.value)}
-                    placeholder="e.g. Electricity Bill / Lab Chemicals"
+                    placeholder={
+                      currentExpenseScope === 'bpharm'
+                        ? 'e.g. Pharm-B Lab Apparatus / Practicals'
+                        : currentExpenseScope === 'dit'
+                        ? 'e.g. DIT Computer Lab / Networking Kits'
+                        : currentExpenseScope === 'fsc'
+                        ? 'e.g. College / FSc Lab Equipment / Practicals'
+                        : 'e.g. Electricity Bill / Lab Chemicals'
+                    }
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
                   />
                 </div>
@@ -1391,7 +1879,7 @@ export default function AccountantDashboard() {
                   disabled={savingExpense}
                   className="rounded-lg bg-blue-950 px-5 py-2 text-xs sm:text-sm font-semibold text-white hover:bg-blue-900 disabled:opacity-60"
                 >
-                  {savingExpense ? 'Saving...' : 'Save Expense'}
+                  {savingExpense ? 'Saving...' : `Save ${currentExpenseLabel}`}
                 </button>
               </div>
             </form>
@@ -1399,7 +1887,7 @@ export default function AccountantDashboard() {
             <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h3 className="text-sm sm:text-base font-bold text-slate-800">
-                  Expense Ledger ({expenses.length})
+                  {currentExpenseLabel} Ledger ({scopedExpenses.length})
                 </h3>
                 <div className="flex flex-wrap gap-2">
                   <input
@@ -1444,14 +1932,14 @@ export default function AccountantDashboard() {
                           Loading expenses...
                         </td>
                       </tr>
-                    ) : expenses.length === 0 ? (
+                    ) : scopedExpenses.length === 0 ? (
                       <tr>
                         <td colSpan="7" className="py-6 text-center text-slate-500">
-                          No expense records found.
+                          No {currentExpenseLabel.toLowerCase()} records found.
                         </td>
                       </tr>
                     ) : (
-                      expenses.map((exp) => (
+                      scopedExpenses.map((exp) => (
                         <tr key={exp._id} className="hover:bg-slate-50">
                           <td className="py-2.5 px-3 font-mono text-xs font-semibold">
                             {exp.voucherNumber}
