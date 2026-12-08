@@ -8,11 +8,47 @@ import {
   MessageSquareShare,
   Copy,
   CheckCircle2,
+  Download,
+  CalendarCheck2,
 } from 'lucide-react';
 import PortalLayout from '../../components/layout/PortalLayout';
 import axiosClient from '../../api/axiosClient';
 import { COLLEGE_INFO } from '../../constants/collegeInfo';
 import { ADMIN_NAV, ADMIN_SIDEBAR_NAV } from './AdminDashboard';
+
+function formatWhatsAppPhone(rawPhone) {
+  const digits = String(rawPhone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('92') && digits.length >= 12) return digits;
+  if (digits.startsWith('0') && digits.length === 11) return `92${digits.slice(1)}`;
+  if (digits.length === 10 && digits.startsWith('3')) return `92${digits}`;
+  return digits;
+}
+
+function escapeCsvCell(value) {
+  const str = String(value ?? '');
+  if (str.includes('"') || str.includes(',') || str.includes('\n')) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function triggerCsvDownload(filename, headers, rows) {
+  const csvContent = [
+    headers.map(escapeCsvCell).join(','),
+    ...rows.map((row) => row.map(escapeCsvCell).join(',')),
+  ].join('\n');
+
+  const blob = new Blob([`\uFEFF${csvContent}`], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
 
 const AdminPerformancePage = () => {
   const [students, setStudents] = useState([]);
@@ -40,8 +76,14 @@ const AdminPerformancePage = () => {
   const [autoOpenWhatsApp, setAutoOpenWhatsApp] = useState(true);
   const [saving, setSaving] = useState(false);
 
+  // Student complete attendance records state when Category === 'Attendance'
+  const [studentAttendance, setStudentAttendance] = useState([]);
+  const [loadingAttendance, setLoadingAttendance] = useState(false);
+
   const [whatsappShare, setWhatsappShare] = useState(null);
   const [copied, setCopied] = useState(false);
+
+  const isAttendanceMode = category === 'Attendance';
 
   const loadPerformance = useCallback(async () => {
     setLoading(true);
@@ -108,6 +150,166 @@ const AdminPerformancePage = () => {
       );
     }
   }, [filteredStudents, studentUserId]);
+
+  const selectedStudent = useMemo(
+    () =>
+      students.find(
+        (s) => String(s.studentUserId || s.studentProfileId) === String(studentUserId)
+      ) || null,
+    [students, studentUserId]
+  );
+
+  const loadStudentAttendance = useCallback(async (studentObj) => {
+    if (!studentObj) {
+      setStudentAttendance([]);
+      return;
+    }
+
+    setLoadingAttendance(true);
+    try {
+      const targetUserId = String(studentObj.studentUserId || '');
+      const targetCode = String(studentObj.regNumber || '').trim().toLowerCase();
+
+      const res = await axiosClient.get('/attendance', {
+        params: { role: 'student' },
+      });
+      const allStudentRecords = res.data?.records || [];
+
+      const matched = allStudentRecords
+        .filter((rec) => {
+          const recUserId =
+            typeof rec.userId === 'object' && rec.userId !== null
+              ? String(rec.userId._id || '')
+              : String(rec.userId || '');
+          const recCode = String(rec.identifierCode || '').trim().toLowerCase();
+
+          if (targetUserId && recUserId === targetUserId) return true;
+          if (targetCode && recCode === targetCode) return true;
+          return false;
+        })
+        .sort((a, b) => String(b.attendanceDate || '').localeCompare(String(a.attendanceDate || '')));
+
+      setStudentAttendance(matched);
+    } catch (err) {
+      console.error('Error loading student attendance:', err);
+      setStudentAttendance([]);
+    } finally {
+      setLoadingAttendance(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isAttendanceMode && selectedStudent) {
+      loadStudentAttendance(selectedStudent);
+    }
+  }, [isAttendanceMode, selectedStudent, loadStudentAttendance]);
+
+  const attendanceSummary = useMemo(() => {
+    const total = studentAttendance.length;
+    const present = studentAttendance.filter((r) => r.status === 'Present').length;
+    const absent = studentAttendance.filter((r) => r.status === 'Absent').length;
+    const leave = studentAttendance.filter((r) => r.status === 'Leave').length;
+    const percentage = total > 0 ? Number(((present / total) * 100).toFixed(1)) : 0;
+    return { total, present, absent, leave, percentage };
+  }, [studentAttendance]);
+
+  const attendanceShare = useMemo(() => {
+    if (!selectedStudent) return null;
+    const guardianName = selectedStudent.guardianName || selectedStudent.guardian?.name || 'Guardian';
+    const guardianPhone =
+      selectedStudent.guardianPhone || selectedStudent.guardian?.contactNumber || '';
+    const formattedPhone = formatWhatsAppPhone(guardianPhone);
+
+    const absentDates = studentAttendance
+      .filter((r) => r.status === 'Absent')
+      .map((r) => r.attendanceDate);
+
+    const messageLines = [
+      `*${COLLEGE_INFO.name || 'Crown College System'} — Complete Attendance Record*`,
+      `Dear ${guardianName},`,
+      `Student: *${selectedStudent.fullName}* (Reg #: ${selectedStudent.regNumber || 'N/A'})`,
+      selectedStudent.programOrClass
+        ? `Class/Program: ${selectedStudent.programOrClass}`
+        : '',
+      `Total Recorded Days: *${attendanceSummary.total}*`,
+      `Present: *${attendanceSummary.present}* | Absent: *${attendanceSummary.absent}* | Leave: *${attendanceSummary.leave}*`,
+      `Attendance Percentage: *${attendanceSummary.percentage}%*`,
+      absentDates.length > 0
+        ? `Absent Dates: ${absentDates.slice(0, 10).join(', ')}${
+            absentDates.length > 10 ? ` (+${absentDates.length - 10} more)` : ''
+          }`
+        : 'Absent Dates: None',
+      remarks ? `Admin Note: ${remarks}` : '',
+    ].filter(Boolean);
+
+    const whatsappMessage = messageLines.join('\n');
+    const whatsappUrl = formattedPhone
+      ? `https://wa.me/${formattedPhone}?text=${encodeURIComponent(whatsappMessage)}`
+      : '';
+
+    return {
+      guardianName,
+      guardianPhone,
+      whatsappMessage,
+      whatsappUrl,
+    };
+  }, [selectedStudent, studentAttendance, attendanceSummary, remarks]);
+
+  function handleDownloadStudentAttendanceCsv() {
+    if (!selectedStudent) return;
+    if (studentAttendance.length === 0) {
+      setBanner({
+        type: 'error',
+        text: `No attendance records found for ${selectedStudent.fullName}.`,
+      });
+      return;
+    }
+
+    const headers = [
+      'Date',
+      'Reg Number',
+      'Student Name',
+      'Wing',
+      'Class / Program',
+      'Section',
+      'Status',
+      'Source',
+      'Marked By',
+      'Notes',
+    ];
+
+    const rows = studentAttendance.map((rec) => [
+      rec.attendanceDate,
+      rec.identifierCode || selectedStudent.regNumber || '',
+      selectedStudent.fullName || rec.fullName || '',
+      rec.wing || selectedStudent.wing || '',
+      rec.programOrClass || selectedStudent.programOrClass || '',
+      rec.section || selectedStudent.section || '',
+      rec.status,
+      rec.source || '',
+      rec.markedByName || '',
+      rec.notes || '',
+    ]);
+
+    const safeName = String(selectedStudent.fullName || 'student')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-');
+    triggerCsvDownload(`attendance-${safeName}.csv`, headers, rows);
+  }
+
+  function handleSendAttendanceToGuardian(e) {
+    e.preventDefault();
+    if (!selectedStudent || !attendanceShare) return;
+    setWhatsappShare(attendanceShare);
+    setCopied(false);
+    setBanner({
+      type: 'success',
+      text: `Complete attendance report prepared for ${selectedStudent.fullName}'s guardian.`,
+    });
+    if (attendanceShare.whatsappUrl && autoOpenWhatsApp) {
+      window.open(attendanceShare.whatsappUrl, '_blank', 'noopener,noreferrer');
+    }
+  }
 
   const selectedFilterStudent = useMemo(
     () =>
@@ -224,22 +426,41 @@ const AdminPerformancePage = () => {
         )}
 
         <form
-          onSubmit={handleAddRecord}
+          onSubmit={isAttendanceMode ? handleSendAttendanceToGuardian : handleAddRecord}
           className="no-print bg-white rounded-xl border border-slate-200 p-5 space-y-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
             <div className="flex items-center gap-2">
-              <PlusCircle size={18} className="text-blue-950" />
+              {isAttendanceMode ? (
+                <CalendarCheck2 size={18} className="text-blue-950" />
+              ) : (
+                <PlusCircle size={18} className="text-blue-950" />
+              )}
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-slate-900">
-                  Record Student Performance (Homework, Assignment, Test)
+                  {isAttendanceMode
+                    ? 'Student Complete Attendance Record (Download & Guardian WhatsApp)'
+                    : 'Record Student Performance (Homework, Assignment, Test)'}
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Saved entries appear here and are sent to the guardian&apos;s WhatsApp.
+                  {isAttendanceMode
+                    ? "View the selected student's full attendance record, download CSV, or send summary to guardian's WhatsApp."
+                    : "Saved entries appear here and are sent to the guardian's WhatsApp."}
                 </p>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {isAttendanceMode && (
+                <button
+                  type="button"
+                  onClick={handleDownloadStudentAttendanceCsv}
+                  disabled={!selectedStudent || studentAttendance.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-950 hover:bg-blue-900 text-white text-xs font-semibold disabled:opacity-50"
+                >
+                  <Download size={14} />
+                  <span>Download Attendance CSV ({studentAttendance.length})</span>
+                </button>
+              )}
               <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer mr-1">
                 <input
                   type="checkbox"
@@ -312,121 +533,283 @@ const AdminPerformancePage = () => {
                 <option value="Homework">Homework</option>
                 <option value="Assignment">Assignment</option>
                 <option value="Test">Test</option>
+                <option value="Attendance">Attendance</option>
               </select>
             </div>
 
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Part</label>
-              <select
-                value={assessmentPart}
-                onChange={(e) => setAssessmentPart(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs sm:text-sm"
-              >
-                <option value="General">General</option>
-                <option value="Objective">Objective</option>
-                <option value="Subjective">Subjective</option>
-                <option value="Practical">Practical</option>
-              </select>
-            </div>
+            {!isAttendanceMode && (
+              <>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Part</label>
+                  <select
+                    value={assessmentPart}
+                    onChange={(e) => setAssessmentPart(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs sm:text-sm"
+                  >
+                    <option value="General">General</option>
+                    <option value="Objective">Objective</option>
+                    <option value="Subjective">Subjective</option>
+                    <option value="Practical">Practical</option>
+                  </select>
+                </div>
 
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Subject *</label>
-              <input
-                type="text"
-                required
-                value={subject}
-                onChange={(e) => setSubject(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
-              />
-            </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Subject *</label>
+                  <input
+                    type="text"
+                    required
+                    value={subject}
+                    onChange={(e) => setSubject(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
+                  />
+                </div>
+              </>
+            )}
+
+            {isAttendanceMode && (
+              <div className="sm:col-span-2 flex flex-col justify-end">
+                <div className="rounded-lg bg-slate-50 border border-slate-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-bold text-slate-900">
+                      {selectedStudent ? selectedStudent.fullName : 'No Student Selected'}
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      Reg #: {selectedStudent?.regNumber || '—'} •{' '}
+                      {selectedStudent?.programOrClass || selectedStudent?.wing || '—'} • Guardian:{' '}
+                      {selectedStudent?.guardianName || selectedStudent?.guardian?.name || '—'} (
+                      {selectedStudent?.guardianPhone ||
+                        selectedStudent?.guardian?.contactNumber ||
+                        'No Phone'}
+                      )
+                    </p>
+                  </div>
+                  <span className="rounded-full bg-emerald-100 text-emerald-900 px-2.5 py-1 text-xs font-bold">
+                    {attendanceSummary.percentage}% Attendance
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-            <div className="lg:col-span-2">
-              <label className="block font-semibold text-slate-700 mb-1">
-                Topic / Title *
-              </label>
-              <input
-                type="text"
-                required
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. Chapter 3 Numericals Homework / Monthly Test"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
-              />
-            </div>
+          {!isAttendanceMode ? (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                <div className="lg:col-span-2">
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Topic / Title *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder="e.g. Chapter 3 Numericals Homework / Monthly Test"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
+                  />
+                </div>
 
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                Obtained Marks *
-              </label>
-              <input
-                type="number"
-                step="0.25"
-                min="0"
-                required
-                value={obtainedMarks}
-                onChange={(e) => setObtainedMarks(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
-              />
-            </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Obtained Marks *
+                  </label>
+                  <input
+                    type="number"
+                    step="0.25"
+                    min="0"
+                    required
+                    value={obtainedMarks}
+                    onChange={(e) => setObtainedMarks(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
+                  />
+                </div>
 
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Total Marks *</label>
-              <input
-                type="number"
-                step="0.25"
-                min="0.25"
-                required
-                value={totalMarks}
-                onChange={(e) => setTotalMarks(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
-              />
-            </div>
-          </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Total Marks *</label>
+                  <input
+                    type="number"
+                    step="0.25"
+                    min="0.25"
+                    required
+                    value={totalMarks}
+                    onChange={(e) => setTotalMarks(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
+                  />
+                </div>
+              </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end text-xs">
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Date</label>
-              <input
-                type="date"
-                value={dateRecorded}
-                onChange={(e) => setDateRecorded(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
-              />
-            </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end text-xs">
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Date</label>
+                  <input
+                    type="date"
+                    value={dateRecorded}
+                    onChange={(e) => setDateRecorded(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
+                  />
+                </div>
 
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">Remarks</label>
-              <input
-                type="text"
-                value={remarks}
-                onChange={(e) => setRemarks(e.target.value)}
-                placeholder="Optional teacher/admin note"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
-              />
-            </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Remarks</label>
+                  <input
+                    type="text"
+                    value={remarks}
+                    onChange={(e) => setRemarks(e.target.value)}
+                    placeholder="Optional teacher/admin note"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
+                  />
+                </div>
 
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                disabled={saving || !studentUserId}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white px-5 py-2.5 text-xs sm:text-sm font-semibold disabled:opacity-60"
-              >
-                <MessageSquareShare size={15} />
-                <span>{saving ? 'Saving...' : 'Save & Send to Guardian WhatsApp'}</span>
-              </button>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={saving || !studentUserId}
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white px-5 py-2.5 text-xs sm:text-sm font-semibold disabled:opacity-60"
+                  >
+                    <MessageSquareShare size={15} />
+                    <span>{saving ? 'Saving...' : 'Save & Send to Guardian WhatsApp'}</span>
+                  </button>
+                </div>
+              </div>
+            </>
+          ) : (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-center">
+                <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5">
+                  <p className="text-[11px] text-slate-500">Total Days</p>
+                  <p className="text-lg font-extrabold text-blue-950">{attendanceSummary.total}</p>
+                </div>
+                <div className="rounded-lg bg-emerald-50/70 border border-emerald-200 p-2.5">
+                  <p className="text-[11px] text-emerald-700">Present</p>
+                  <p className="text-lg font-extrabold text-emerald-800">
+                    {attendanceSummary.present}
+                  </p>
+                </div>
+                <div className="rounded-lg bg-rose-50/70 border border-rose-200 p-2.5">
+                  <p className="text-[11px] text-rose-700">Absent</p>
+                  <p className="text-lg font-extrabold text-rose-800">
+                    {attendanceSummary.absent}
+                  </p>
+                </div>
+                <div className="rounded-lg bg-amber-50/70 border border-amber-200 p-2.5">
+                  <p className="text-[11px] text-amber-700">Leave</p>
+                  <p className="text-lg font-extrabold text-amber-800">
+                    {attendanceSummary.leave}
+                  </p>
+                </div>
+                <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5">
+                  <p className="text-[11px] text-slate-500">Attendance %</p>
+                  <p className="text-lg font-extrabold text-blue-950">
+                    {attendanceSummary.percentage}%
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end text-xs">
+                <div className="sm:col-span-2">
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Optional Note for Guardian WhatsApp
+                  </label>
+                  <input
+                    type="text"
+                    value={remarks}
+                    onChange={(e) => setRemarks(e.target.value)}
+                    placeholder="e.g. Monthly attendance summary for parent review"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs sm:text-sm"
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={!selectedStudent}
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white px-5 py-2.5 text-xs sm:text-sm font-semibold disabled:opacity-60"
+                  >
+                    <MessageSquareShare size={15} />
+                    <span>Send Attendance to Guardian WhatsApp</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="border border-slate-200 rounded-xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Complete Attendance Record — {selectedStudent?.fullName || 'Student'} (
+                    {studentAttendance.length})
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={handleDownloadStudentAttendanceCsv}
+                    disabled={!selectedStudent || studentAttendance.length === 0}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 disabled:opacity-50"
+                  >
+                    <Download size={13} />
+                    <span>Download CSV</span>
+                  </button>
+                </div>
+
+                {loadingAttendance ? (
+                  <p className="text-xs text-slate-500">Loading student attendance history...</p>
+                ) : studentAttendance.length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    No attendance records found for this student yet.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-100 border-b text-slate-700">
+                          <th className="py-2 px-2.5">Date</th>
+                          <th className="py-2 px-2.5">Status</th>
+                          <th className="py-2 px-2.5">Class / Wing</th>
+                          <th className="py-2 px-2.5">Source</th>
+                          <th className="py-2 px-2.5">Marked By</th>
+                          <th className="py-2 px-2.5">Remarks</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y">
+                        {studentAttendance.map((att) => (
+                          <tr key={att._id}>
+                            <td className="py-2 px-2.5 whitespace-nowrap font-medium">
+                              {att.attendanceDate}
+                            </td>
+                            <td className="py-2 px-2.5">
+                              <span
+                                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                  att.status === 'Present'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : att.status === 'Leave'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-rose-100 text-rose-800'
+                                }`}
+                              >
+                                {att.status}
+                              </span>
+                            </td>
+                            <td className="py-2 px-2.5 text-slate-600">
+                              {att.programOrClass || att.wing || '—'}
+                            </td>
+                            <td className="py-2 px-2.5 text-slate-600">{att.source || '—'}</td>
+                            <td className="py-2 px-2.5 text-slate-500">
+                              {att.markedByName || '—'}
+                            </td>
+                            <td className="py-2 px-2.5 text-slate-600">{att.notes || '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
+          )}
         </form>
 
-        {/* Guardian WhatsApp Performance Report Card */}
+        {/* Guardian WhatsApp Report Card */}
         {whatsappShare && (
           <div className="no-print bg-white rounded-xl border-2 border-emerald-700 p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
               <div>
                 <h3 className="text-sm font-bold text-emerald-950">
-                  Guardian WhatsApp Performance Report — {whatsappShare.guardianName}
+                  Guardian WhatsApp Report — {whatsappShare.guardianName}
                 </h3>
                 <p className="text-xs text-slate-600">
                   Guardian Phone:{' '}

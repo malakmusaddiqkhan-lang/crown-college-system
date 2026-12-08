@@ -50,6 +50,31 @@ function formatRs(num) {
   return `Rs. ${val.toLocaleString('en-PK')}`;
 }
 
+function escapeCsvCell(value) {
+  const str = String(value ?? '');
+  if (str.includes('"') || str.includes(',') || str.includes('\n')) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function triggerCsvDownload(filename, headers, rows) {
+  const csvContent = [
+    headers.map(escapeCsvCell).join(','),
+    ...rows.map((row) => row.map(escapeCsvCell).join(',')),
+  ].join('\n');
+
+  const blob = new Blob([`\uFEFF${csvContent}`], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
 function statusBadgeStyle(status) {
   switch (status) {
     case 'Paid':
@@ -744,6 +769,68 @@ export default function AccountantDashboard() {
       return expScope === currentExpenseScope;
     });
   }, [expenses, currentExpenseScope]);
+
+  const visibleScopedExpenses = useMemo(() => {
+    const q = expenseSearch.trim().toLowerCase();
+    return scopedExpenses.filter((exp) => {
+      if (expenseFilterCategory !== 'ALL' && exp.category !== expenseFilterCategory) {
+        return false;
+      }
+      if (!q) return true;
+      return [exp.voucherNumber, exp.title, exp.vendorOrPayee, exp.category, exp.receiptRef]
+        .filter(Boolean)
+        .some((val) => String(val).toLowerCase().includes(q));
+    });
+  }, [scopedExpenses, expenseFilterCategory, expenseSearch]);
+
+  function handleDownloadCategoryExpenses(targetCategory) {
+    const q = expenseSearch.trim().toLowerCase();
+    const matching = scopedExpenses.filter((exp) => {
+      if (exp.category !== targetCategory) return false;
+      if (!q) return true;
+      return [exp.voucherNumber, exp.title, exp.vendorOrPayee, exp.category, exp.receiptRef]
+        .filter(Boolean)
+        .some((val) => String(val).toLowerCase().includes(q));
+    });
+
+    if (matching.length === 0) {
+      setBanner({
+        type: 'error',
+        text: `No ${targetCategory} records found under ${currentExpenseLabel} to download.`,
+      });
+      return;
+    }
+
+    const headers = [
+      'Voucher Number',
+      'Date',
+      'Scope',
+      'Category',
+      'Title',
+      'Vendor / Payee',
+      'Payment Method',
+      'Bill / Voucher Ref',
+      'Amount (Rs.)',
+      'Notes',
+    ];
+
+    const rows = matching.map((exp) => [
+      exp.voucherNumber || '',
+      exp.expenseDate || '',
+      currentExpenseLabel,
+      exp.category || targetCategory,
+      exp.title || '',
+      exp.vendorOrPayee || '',
+      exp.paymentMethod || '',
+      exp.receiptRef || '',
+      Number(exp.amount) || 0,
+      exp.description || '',
+    ]);
+
+    const safeScope = currentExpenseScope.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+    const safeCat = targetCategory.replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+    triggerCsvDownload(`expenses-${safeScope}-${safeCat}-${todayStr()}.csv`, headers, rows);
+  }
 
   const kpis = overview?.kpis || {
     totalCollectedRevenue: 0,
@@ -1887,7 +1974,7 @@ export default function AccountantDashboard() {
             <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h3 className="text-sm sm:text-base font-bold text-slate-800">
-                  {currentExpenseLabel} Ledger ({scopedExpenses.length})
+                  {currentExpenseLabel} Ledger ({visibleScopedExpenses.length})
                 </h3>
                 <div className="flex flex-wrap gap-2">
                   <input
@@ -1912,6 +1999,28 @@ export default function AccountantDashboard() {
                 </div>
               </div>
 
+              {/* Per-Category Download Buttons */}
+              <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 space-y-2">
+                <p className="text-[11px] font-bold uppercase text-slate-600">
+                  Download CSV by Expense Category ({currentExpenseLabel})
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {EXPENSE_CATEGORIES.map((cat) => {
+                    const countForCat = scopedExpenses.filter((exp) => exp.category === cat).length;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => handleDownloadCategoryExpenses(cat)}
+                        className="rounded-lg border border-blue-900/30 bg-white px-3 py-1.5 text-xs font-semibold text-blue-950 hover:bg-blue-50 transition"
+                      >
+                        Download {cat} ({countForCat})
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs sm:text-sm">
                   <thead>
@@ -1932,14 +2041,14 @@ export default function AccountantDashboard() {
                           Loading expenses...
                         </td>
                       </tr>
-                    ) : scopedExpenses.length === 0 ? (
+                    ) : visibleScopedExpenses.length === 0 ? (
                       <tr>
                         <td colSpan="7" className="py-6 text-center text-slate-500">
                           No {currentExpenseLabel.toLowerCase()} records found.
                         </td>
                       </tr>
                     ) : (
-                      scopedExpenses.map((exp) => (
+                      visibleScopedExpenses.map((exp) => (
                         <tr key={exp._id} className="hover:bg-slate-50">
                           <td className="py-2.5 px-3 font-mono text-xs font-semibold">
                             {exp.voucherNumber}
