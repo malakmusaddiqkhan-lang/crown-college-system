@@ -33,11 +33,10 @@ function escapeCsvCell(value) {
   return str;
 }
 
-function triggerCsvDownload(filename, headers, rows) {
-  const csvContent = [
-    headers.map(escapeCsvCell).join(','),
-    ...rows.map((row) => row.map(escapeCsvCell).join(',')),
-  ].join('\n');
+function triggerCsvDownload(filename, rows) {
+  const csvContent = rows
+    .map((row) => row.map(escapeCsvCell).join(','))
+    .join('\r\n');
 
   const blob = new Blob([`\uFEFF${csvContent}`], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
@@ -48,6 +47,155 @@ function triggerCsvDownload(filename, headers, rows) {
   link.click();
   document.body.removeChild(link);
   URL.revokeObjectURL(url);
+}
+
+function parseAttendanceDateParts(rawValue) {
+  const raw = String(rawValue || '').trim();
+  if (!raw) {
+    return { isoDate: 'N/A', displayDate: 'N/A', dayName: '—', sortKey: '' };
+  }
+
+  const ymdMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  const dmyMatch = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  let dateObj = null;
+
+  if (ymdMatch) {
+    const year = Number(ymdMatch[1]);
+    const month = Number(ymdMatch[2]);
+    const day = Number(ymdMatch[3]);
+    dateObj = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
+  } else if (dmyMatch) {
+    const day = Number(dmyMatch[1]);
+    const month = Number(dmyMatch[2]);
+    const year = Number(dmyMatch[3]);
+    dateObj = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
+  } else {
+    const parsed = new Date(raw);
+    if (!Number.isNaN(parsed.getTime())) {
+      dateObj = parsed;
+    }
+  }
+
+  if (!dateObj || Number.isNaN(dateObj.getTime())) {
+    return { isoDate: raw, displayDate: raw, dayName: '—', sortKey: raw };
+  }
+
+  const isoDate = dateObj.toISOString().slice(0, 10);
+  const displayDate = new Intl.DateTimeFormat('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(dateObj);
+  const dayName = new Intl.DateTimeFormat('en-US', {
+    weekday: 'short',
+    timeZone: 'UTC',
+  }).format(dateObj);
+
+  return {
+    isoDate,
+    displayDate,
+    dayName,
+    sortKey: isoDate,
+  };
+}
+
+function getRecordRawDate(rec) {
+  return (
+    rec?.attendanceDate ||
+    rec?.date ||
+    rec?.dateRecorded ||
+    rec?.markedDate ||
+    rec?.createdAt ||
+    ''
+  );
+}
+
+function normalizeStudentItem(raw, idx = 0) {
+  const profile = raw?.studentProfile || raw?.profile || {};
+  const userObj =
+    typeof raw?.user === 'object' && raw?.user !== null
+      ? raw.user
+      : typeof raw?.userId === 'object' && raw?.userId !== null
+      ? raw.userId
+      : {};
+
+  const studentUserId = String(
+    raw?.studentUserId ||
+      userObj?._id ||
+      (raw?.role === 'student' ? raw?._id : '') ||
+      (typeof raw?.userId === 'string' ? raw.userId : '') ||
+      ''
+  );
+
+  const studentProfileId = String(
+    raw?.studentProfileId ||
+      profile?._id ||
+      (!studentUserId ? raw?._id : '') ||
+      `student-${idx}`
+  );
+
+  const primaryId = studentUserId || studentProfileId;
+
+  return {
+    ...raw,
+    _id: primaryId,
+    studentUserId,
+    studentProfileId,
+    fullName:
+      raw?.fullName ||
+      raw?.studentName ||
+      userObj?.fullName ||
+      profile?.fullName ||
+      raw?.name ||
+      'Unnamed Student',
+    regNumber:
+      raw?.regNumber ||
+      raw?.registrationNumber ||
+      raw?.rollNumber ||
+      profile?.regNumber ||
+      profile?.registrationNumber ||
+      '',
+    programOrClass:
+      raw?.programOrClass ||
+      raw?.className ||
+      profile?.programOrClass ||
+      profile?.className ||
+      '',
+    wing: raw?.wing || profile?.wing || '',
+    section: raw?.section || profile?.section || '',
+    sessionBatch: raw?.sessionBatch || profile?.sessionBatch || '',
+    guardianName:
+      raw?.guardianName ||
+      raw?.guardian?.name ||
+      profile?.guardianName ||
+      profile?.guardian?.name ||
+      '',
+    guardianPhone:
+      raw?.guardianPhone ||
+      raw?.guardian?.contactNumber ||
+      raw?.guardian?.phone ||
+      profile?.guardianPhone ||
+      profile?.guardian?.contactNumber ||
+      profile?.phone ||
+      raw?.phone ||
+      '',
+  };
+}
+
+function extractArrayFromPayload(payload, keys = []) {
+  if (Array.isArray(payload)) return payload;
+  if (!payload || typeof payload !== 'object') return [];
+  for (const key of keys) {
+    if (Array.isArray(payload[key])) return payload[key];
+  }
+  if (payload.data && typeof payload.data === 'object') {
+    if (Array.isArray(payload.data)) return payload.data;
+    for (const key of keys) {
+      if (Array.isArray(payload.data[key])) return payload.data[key];
+    }
+  }
+  return [];
 }
 
 const AdminPerformancePage = () => {
@@ -85,6 +233,28 @@ const AdminPerformancePage = () => {
 
   const isAttendanceMode = category === 'Attendance';
 
+  const fetchFallbackStudents = useCallback(async () => {
+    const endpoints = [
+      { url: '/admin/students', params: {} },
+      { url: '/admin/users', params: { role: 'student' } },
+    ];
+
+    for (const ep of endpoints) {
+      try {
+        const res = await axiosClient.get(ep.url, { params: ep.params });
+        const list = extractArrayFromPayload(res.data, ['students', 'users', 'data', 'items']);
+        if (list.length > 0) {
+          return list
+            .filter((item) => !item?.role || item.role === 'student')
+            .map((item, idx) => normalizeStudentItem(item, idx));
+        }
+      } catch {
+        // Try next fallback endpoint
+      }
+    }
+    return [];
+  }, []);
+
   const loadPerformance = useCallback(async () => {
     setLoading(true);
     try {
@@ -92,22 +262,42 @@ const AdminPerformancePage = () => {
       if (filterStudentId) params.studentUserId = filterStudentId;
       if (filterCategory) params.category = filterCategory;
 
-      const res = await axiosClient.get('/performance', { params });
-      const stList = res.data?.students || [];
-      const recList = res.data?.records || [];
-      setStudents(stList);
-      setRecords(recList);
+      let rawStudents = [];
+      let recList = [];
+      let shareData = null;
 
-      if (filterStudentId && res.data?.whatsappShare) {
-        setWhatsappShare(res.data.whatsappShare);
+      try {
+        const res = await axiosClient.get('/performance', { params });
+        rawStudents = extractArrayFromPayload(res.data, ['students', 'enrolledStudents']);
+        recList = extractArrayFromPayload(res.data, ['records', 'performanceRecords']);
+        if (filterStudentId && res.data?.whatsappShare) {
+          shareData = res.data.whatsappShare;
+        }
+      } catch (perfErr) {
+        console.warn('Primary /performance load failed, falling back to student directory:', perfErr);
       }
 
-      if (stList.length > 0) {
+      let normalizedStudents = rawStudents.map((st, idx) => normalizeStudentItem(st, idx));
+      if (normalizedStudents.length === 0) {
+        normalizedStudents = await fetchFallbackStudents();
+      }
+
+      setStudents(normalizedStudents);
+      setRecords(recList);
+      if (shareData) {
+        setWhatsappShare(shareData);
+      }
+
+      if (normalizedStudents.length > 0) {
         setStudentUserId((prev) => {
-          const exists = stList.some(
+          const exists = normalizedStudents.some(
             (s) => String(s.studentUserId || s.studentProfileId) === String(prev)
           );
-          return exists ? prev : String(stList[0].studentUserId || stList[0].studentProfileId);
+          return exists
+            ? prev
+            : String(
+                normalizedStudents[0].studentUserId || normalizedStudents[0].studentProfileId
+              );
         });
       } else {
         setStudentUserId('');
@@ -118,12 +308,12 @@ const AdminPerformancePage = () => {
         type: 'error',
         text:
           err.response?.data?.message ||
-          'Could not load students from /api/performance. Make sure the backend route is added and server restarted.',
+          'Could not load students. Please verify backend connection and refresh.',
       });
     } finally {
       setLoading(false);
     }
-  }, [filterStudentId, filterCategory]);
+  }, [filterStudentId, filterCategory, fetchFallbackStudents]);
 
   useEffect(() => {
     loadPerformance();
@@ -133,7 +323,7 @@ const AdminPerformancePage = () => {
     const q = studentSearch.trim().toLowerCase();
     if (!q) return students;
     return students.filter((st) =>
-      [st.fullName, st.regNumber, st.programOrClass, st.wing]
+      [st.fullName, st.regNumber, st.programOrClass, st.wing, st.guardianName]
         .filter(Boolean)
         .some((val) => String(val).toLowerCase().includes(q))
     );
@@ -167,27 +357,61 @@ const AdminPerformancePage = () => {
 
     setLoadingAttendance(true);
     try {
-      const targetUserId = String(studentObj.studentUserId || '');
+      const targetIds = new Set(
+        [
+          studentObj.studentUserId,
+          studentObj.studentProfileId,
+          studentObj._id,
+        ]
+          .filter(Boolean)
+          .map((id) => String(id).trim())
+      );
       const targetCode = String(studentObj.regNumber || '').trim().toLowerCase();
+      const targetName = String(studentObj.fullName || '').trim().toLowerCase();
 
       const res = await axiosClient.get('/attendance', {
         params: { role: 'student' },
       });
-      const allStudentRecords = res.data?.records || [];
+      const allStudentRecords = extractArrayFromPayload(res.data, [
+        'records',
+        'attendance',
+        'data',
+      ]);
 
       const matched = allStudentRecords
         .filter((rec) => {
-          const recUserId =
-            typeof rec.userId === 'object' && rec.userId !== null
-              ? String(rec.userId._id || '')
-              : String(rec.userId || '');
-          const recCode = String(rec.identifierCode || '').trim().toLowerCase();
+          const candidateIds = [
+            typeof rec.userId === 'object' && rec.userId !== null ? rec.userId._id : rec.userId,
+            typeof rec.studentUserId === 'object' && rec.studentUserId !== null
+              ? rec.studentUserId._id
+              : rec.studentUserId,
+            typeof rec.studentId === 'object' && rec.studentId !== null
+              ? rec.studentId._id
+              : rec.studentId,
+            rec.studentProfileId,
+          ]
+            .filter(Boolean)
+            .map((id) => String(id).trim());
 
-          if (targetUserId && recUserId === targetUserId) return true;
-          if (targetCode && recCode === targetCode) return true;
+          if (candidateIds.some((cid) => targetIds.has(cid))) return true;
+
+          const recCode = String(
+            rec.identifierCode || rec.regNumber || rec.registrationNumber || ''
+          )
+            .trim()
+            .toLowerCase();
+          if (targetCode && recCode && recCode === targetCode) return true;
+
+          const recName = String(rec.fullName || rec.studentName || '').trim().toLowerCase();
+          if (!targetCode && targetName && recName === targetName) return true;
+
           return false;
         })
-        .sort((a, b) => String(b.attendanceDate || '').localeCompare(String(a.attendanceDate || '')));
+        .sort((a, b) => {
+          const keyA = parseAttendanceDateParts(getRecordRawDate(a)).sortKey;
+          const keyB = parseAttendanceDateParts(getRecordRawDate(b)).sortKey;
+          return keyB.localeCompare(keyA);
+        });
 
       setStudentAttendance(matched);
     } catch (err) {
@@ -201,14 +425,22 @@ const AdminPerformancePage = () => {
   useEffect(() => {
     if (isAttendanceMode && selectedStudent) {
       loadStudentAttendance(selectedStudent);
+    } else if (!selectedStudent) {
+      setStudentAttendance([]);
     }
   }, [isAttendanceMode, selectedStudent, loadStudentAttendance]);
 
   const attendanceSummary = useMemo(() => {
     const total = studentAttendance.length;
-    const present = studentAttendance.filter((r) => r.status === 'Present').length;
-    const absent = studentAttendance.filter((r) => r.status === 'Absent').length;
-    const leave = studentAttendance.filter((r) => r.status === 'Leave').length;
+    const present = studentAttendance.filter(
+      (r) => String(r.status || '').toLowerCase() === 'present'
+    ).length;
+    const absent = studentAttendance.filter(
+      (r) => String(r.status || '').toLowerCase() === 'absent'
+    ).length;
+    const leave = studentAttendance.filter(
+      (r) => String(r.status || '').toLowerCase() === 'leave'
+    ).length;
     const percentage = total > 0 ? Number(((present / total) * 100).toFixed(1)) : 0;
     return { total, present, absent, leave, percentage };
   }, [studentAttendance]);
@@ -221,8 +453,11 @@ const AdminPerformancePage = () => {
     const formattedPhone = formatWhatsAppPhone(guardianPhone);
 
     const absentDates = studentAttendance
-      .filter((r) => r.status === 'Absent')
-      .map((r) => r.attendanceDate);
+      .filter((r) => String(r.status || '').toLowerCase() === 'absent')
+      .map((r) => {
+        const parts = parseAttendanceDateParts(getRecordRawDate(r));
+        return parts.isoDate !== 'N/A' ? `${parts.isoDate} (${parts.dayName})` : parts.displayDate;
+      });
 
     const messageLines = [
       `*${COLLEGE_INFO.name || 'Crown College System'} — Complete Attendance Record*`,
@@ -256,7 +491,13 @@ const AdminPerformancePage = () => {
   }, [selectedStudent, studentAttendance, attendanceSummary, remarks]);
 
   function handleDownloadStudentAttendanceCsv() {
-    if (!selectedStudent) return;
+    if (!selectedStudent) {
+      setBanner({
+        type: 'error',
+        text: 'Please select a student first before downloading attendance CSV.',
+      });
+      return;
+    }
     if (studentAttendance.length === 0) {
       setBanner({
         type: 'error',
@@ -265,36 +506,103 @@ const AdminPerformancePage = () => {
       return;
     }
 
+    const chronologicalRows = [...studentAttendance].sort((a, b) => {
+      const keyA = parseAttendanceDateParts(getRecordRawDate(a)).sortKey;
+      const keyB = parseAttendanceDateParts(getRecordRawDate(b)).sortKey;
+      return keyA.localeCompare(keyB);
+    });
+
+    const todayIso = new Date().toISOString().slice(0, 10);
+
+    const metaRows = [
+      [COLLEGE_INFO.name || 'Crown College of Sciences', 'Student Attendance Report'],
+      [
+        'Student Name',
+        selectedStudent.fullName || '',
+        'Reg Number',
+        selectedStudent.regNumber || 'N/A',
+      ],
+      [
+        'Wing / Class',
+        `${selectedStudent.wing || ''} ${selectedStudent.programOrClass || ''}`.trim() || 'N/A',
+        'Exported On',
+        todayIso,
+      ],
+      [
+        'Total Days',
+        attendanceSummary.total,
+        'Present',
+        attendanceSummary.present,
+        'Absent',
+        attendanceSummary.absent,
+        'Leave',
+        attendanceSummary.leave,
+        'Attendance %',
+        `${attendanceSummary.percentage}%`,
+      ],
+      [],
+    ];
+
     const headers = [
-      'Date',
+      'S.No',
+      'Date (YYYY-MM-DD)',
+      'Formatted Date',
+      'Day',
       'Reg Number',
       'Student Name',
       'Wing',
       'Class / Program',
       'Section',
+      'Session / Batch',
       'Status',
       'Source',
       'Marked By',
-      'Notes',
+      'Remarks',
     ];
 
-    const rows = studentAttendance.map((rec) => [
-      rec.attendanceDate,
-      rec.identifierCode || selectedStudent.regNumber || '',
-      selectedStudent.fullName || rec.fullName || '',
-      rec.wing || selectedStudent.wing || '',
-      rec.programOrClass || selectedStudent.programOrClass || '',
-      rec.section || selectedStudent.section || '',
-      rec.status,
-      rec.source || '',
-      rec.markedByName || '',
-      rec.notes || '',
-    ]);
+    const dataRows = chronologicalRows.map((rec, index) => {
+      const dateParts = parseAttendanceDateParts(getRecordRawDate(rec));
+      return [
+        index + 1,
+        dateParts.isoDate,
+        dateParts.displayDate,
+        dateParts.dayName,
+        rec.identifierCode || rec.regNumber || selectedStudent.regNumber || '',
+        selectedStudent.fullName || rec.fullName || '',
+        rec.wing || selectedStudent.wing || '',
+        rec.programOrClass || selectedStudent.programOrClass || '',
+        rec.section || selectedStudent.section || '',
+        rec.sessionBatch || selectedStudent.sessionBatch || '',
+        rec.status || '',
+        rec.source || 'Portal',
+        rec.markedByName || '',
+        rec.notes || rec.remarks || '',
+      ];
+    });
+
+    const summaryFooter = [
+      [],
+      [
+        'SUMMARY',
+        `Total Days: ${attendanceSummary.total}`,
+        `Present: ${attendanceSummary.present}`,
+        `Absent: ${attendanceSummary.absent}`,
+        `Leave: ${attendanceSummary.leave}`,
+        `Attendance: ${attendanceSummary.percentage}%`,
+      ],
+    ];
 
     const safeName = String(selectedStudent.fullName || 'student')
       .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-');
-    triggerCsvDownload(`attendance-${safeName}.csv`, headers, rows);
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
+
+    triggerCsvDownload(`attendance-${safeName || 'student'}-${todayIso}.csv`, [
+      ...metaRows,
+      headers,
+      ...dataRows,
+      ...summaryFooter,
+    ]);
   }
 
   function handleSendAttendanceToGuardian(e) {
@@ -758,6 +1066,7 @@ const AdminPerformancePage = () => {
                       <thead>
                         <tr className="bg-slate-100 border-b text-slate-700">
                           <th className="py-2 px-2.5">Date</th>
+                          <th className="py-2 px-2.5">Day</th>
                           <th className="py-2 px-2.5">Status</th>
                           <th className="py-2 px-2.5">Class / Wing</th>
                           <th className="py-2 px-2.5">Source</th>
@@ -766,34 +1075,43 @@ const AdminPerformancePage = () => {
                         </tr>
                       </thead>
                       <tbody className="divide-y">
-                        {studentAttendance.map((att) => (
-                          <tr key={att._id}>
-                            <td className="py-2 px-2.5 whitespace-nowrap font-medium">
-                              {att.attendanceDate}
-                            </td>
-                            <td className="py-2 px-2.5">
-                              <span
-                                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                                  att.status === 'Present'
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : att.status === 'Leave'
-                                    ? 'bg-amber-100 text-amber-800'
-                                    : 'bg-rose-100 text-rose-800'
-                                }`}
-                              >
-                                {att.status}
-                              </span>
-                            </td>
-                            <td className="py-2 px-2.5 text-slate-600">
-                              {att.programOrClass || att.wing || '—'}
-                            </td>
-                            <td className="py-2 px-2.5 text-slate-600">{att.source || '—'}</td>
-                            <td className="py-2 px-2.5 text-slate-500">
-                              {att.markedByName || '—'}
-                            </td>
-                            <td className="py-2 px-2.5 text-slate-600">{att.notes || '—'}</td>
-                          </tr>
-                        ))}
+                        {studentAttendance.map((att) => {
+                          const dateParts = parseAttendanceDateParts(getRecordRawDate(att));
+                          return (
+                            <tr key={att._id}>
+                              <td className="py-2 px-2.5 whitespace-nowrap font-medium">
+                                {dateParts.displayDate}{' '}
+                                <span className="text-[11px] text-slate-400">
+                                  ({dateParts.isoDate})
+                                </span>
+                              </td>
+                              <td className="py-2 px-2.5 whitespace-nowrap text-slate-600">
+                                {dateParts.dayName}
+                              </td>
+                              <td className="py-2 px-2.5">
+                                <span
+                                  className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                    att.status === 'Present'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : att.status === 'Leave'
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-rose-100 text-rose-800'
+                                  }`}
+                                >
+                                  {att.status}
+                                </span>
+                              </td>
+                              <td className="py-2 px-2.5 text-slate-600">
+                                {att.programOrClass || att.wing || '—'}
+                              </td>
+                              <td className="py-2 px-2.5 text-slate-600">{att.source || '—'}</td>
+                              <td className="py-2 px-2.5 text-slate-500">
+                                {att.markedByName || '—'}
+                              </td>
+                              <td className="py-2 px-2.5 text-slate-600">{att.notes || '—'}</td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>

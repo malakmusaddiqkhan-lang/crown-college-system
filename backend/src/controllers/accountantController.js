@@ -7,6 +7,17 @@ const { EXPENSE_CATEGORIES } = require('../models/ExpenseRecord');
 const SalaryRecord = require('../models/SalaryRecord');
 
 const PROGRAM_BUCKETS = ['school', 'fsc', 'dit', 'bpharm'];
+const NON_LOGIN_ROLES = [
+  'staff_non_login',
+  'non_login',
+  'clerk',
+  'class_4',
+  'class 4',
+  'peon',
+  'guard',
+  'security_guard',
+  'other_staff',
+];
 
 function todayStr() {
   const d = new Date();
@@ -28,13 +39,29 @@ function normalizeDate(val, fallback = todayStr()) {
 function normalizeProgramBucket(val) {
   const clean = String(val || '').trim().toLowerCase();
   if (!clean) return '';
-  if (clean === 'bpharm' || clean === 'pharm-b' || clean === 'pharm b' || clean === 'b.pharmacy' || clean === 'b pharmacy' || clean === 'pharmacy') {
+  if (
+    clean === 'bpharm' ||
+    clean === 'pharm-b' ||
+    clean === 'pharm b' ||
+    clean === 'b.pharmacy' ||
+    clean === 'b pharmacy' ||
+    clean === 'pharmacy'
+  ) {
     return 'bpharm';
   }
   if (clean === 'dit' || clean.includes('diploma in it') || clean.includes('d.i.t')) {
     return 'dit';
   }
-  if (clean === 'fsc' || clean === 'college' || clean.includes('fsc') || clean.includes('ics') || clean.includes('fa') || clean.includes('intermediate') || clean.includes('part-i') || clean.includes('part-ii')) {
+  if (
+    clean === 'fsc' ||
+    clean === 'college' ||
+    clean.includes('fsc') ||
+    clean.includes('ics') ||
+    clean.includes('fa') ||
+    clean.includes('intermediate') ||
+    clean.includes('part-i') ||
+    clean.includes('part-ii')
+  ) {
     return 'fsc';
   }
   if (clean === 'school') {
@@ -81,6 +108,24 @@ function inferProgramBucket({ wing = '', programOrClass = '', title = '', scope 
   }
 
   return 'school';
+}
+
+function formatRoleLabel(role = '') {
+  const clean = String(role || '').trim().toLowerCase();
+  const labels = {
+    teacher: 'Faculty / Teacher',
+    accountant: 'Accountant',
+    staff_non_login: 'Support Staff',
+    non_login: 'Support Staff',
+    clerk: 'Clerk',
+    class_4: 'Class 4',
+    'class 4': 'Class 4',
+    peon: 'Peon',
+    guard: 'Guard',
+    security_guard: 'Security Guard',
+    other_staff: 'Support Staff',
+  };
+  return labels[clean] || clean || 'Staff';
 }
 
 function computeChallanTotals(challanDoc) {
@@ -241,6 +286,8 @@ exports.getOverview = async (req, res) => {
     const monthSalariesNet = salaries
       .filter((sal) => sal.payPeriod === selectedMonth)
       .reduce((s, sal) => s + (Number(sal.netSalary) || 0), 0);
+    const monthTotalExpensesWithSalaries = monthExpenses + monthSalariesPaid;
+    const monthNetProfit = monthCollected - monthTotalExpensesWithSalaries;
 
     const today = todayStr();
     const todayPayments = allPayments.filter((p) => p.paidOn === today);
@@ -286,10 +333,12 @@ exports.getOverview = async (req, res) => {
       monthlySeries.push({
         month: ym,
         label,
+        grossRevenue: rev,
         revenue: rev,
         otherExpenses: nonSalaryExp,
         salariesPaid: salPaid,
         totalExpenses: totalExp,
+        netRevenueAfterExpenses: rev - totalExp,
         netProfit: rev - totalExp,
       });
     }
@@ -307,6 +356,7 @@ exports.getOverview = async (req, res) => {
       selectedMonth,
       kpis: {
         totalBilled,
+        grossCollectedRevenue: totalCollectedRevenue,
         totalCollectedRevenue,
         totalStudentDues,
         totalOtherExpenses,
@@ -314,12 +364,16 @@ exports.getOverview = async (req, res) => {
         totalSalaryObligation,
         totalSalaryPending,
         totalExpensesWithPaidSalaries,
+        netRevenueAfterExpenses: netProfit,
         netProfit,
+        monthGrossRevenue: monthCollected,
         monthCollected,
         monthExpenses,
         monthSalariesPaid,
         monthSalariesNet,
-        monthNetProfit: monthCollected - (monthExpenses + monthSalariesPaid),
+        monthTotalExpensesWithSalaries,
+        monthNetRevenueAfterExpenses: monthNetProfit,
+        monthNetProfit,
         todayCollection,
         todayCash,
         todayNonCash,
@@ -556,6 +610,7 @@ exports.createChallans = async (req, res) => {
         dueDate: cleanDueDate,
         payments: [],
       };
+
       const totals = computeChallanTotals(draft);
 
       const doc = await FeeChallan.create({
@@ -804,19 +859,109 @@ exports.getSalariesRoster = async (req, res) => {
       SalaryRecord.find({}).sort({ updatedAt: -1 }).lean(),
     ]);
 
-    const profileByUserId = new Map(staffProfiles.map((sp) => [String(sp.user), sp]));
-    const periodRecByUserId = new Map(periodRecords.map((r) => [String(r.staffUser), r]));
+    const userById = new Map(staffUsers.map((u) => [String(u._id), u]));
+    const profileByUserId = new Map(
+      staffProfiles.filter((sp) => sp.user).map((sp) => [String(sp.user), sp])
+    );
+
+    const periodRecByProfileId = new Map();
+    const periodRecByUserId = new Map();
+    for (const r of periodRecords) {
+      if (r.staffProfile) periodRecByProfileId.set(String(r.staffProfile), r);
+      if (r.staffUser) periodRecByUserId.set(String(r.staffUser), r);
+    }
+
+    const latestByProfileId = new Map();
     const latestByUserId = new Map();
     for (const r of allPreviousRecords) {
-      const key = String(r.staffUser);
-      if (!latestByUserId.has(key)) {
-        latestByUserId.set(key, r);
+      if (r.staffProfile && !latestByProfileId.has(String(r.staffProfile))) {
+        latestByProfileId.set(String(r.staffProfile), r);
+      }
+      if (r.staffUser && !latestByUserId.has(String(r.staffUser))) {
+        latestByUserId.set(String(r.staffUser), r);
       }
     }
 
-    const roster = staffUsers.map((u) => {
+    const entries = [];
+    const seenUserIds = new Set();
+
+    for (const sp of staffProfiles) {
+      const roleKey = String(sp.staffRole || '').trim().toLowerCase();
+      const linkedUser = sp.user ? userById.get(String(sp.user)) : null;
+
+      if (!linkedUser && !NON_LOGIN_ROLES.includes(roleKey) && sp.hasPortalAccount !== false) {
+        continue;
+      }
+
+      const uid = linkedUser ? String(linkedUser._id) : null;
+      if (uid) seenUserIds.add(uid);
+
+      const profileIdStr = String(sp._id);
+      const existing =
+        periodRecByProfileId.get(profileIdStr) ||
+        (uid ? periodRecByUserId.get(uid) : null);
+      const fallback =
+        latestByProfileId.get(profileIdStr) ||
+        (uid ? latestByUserId.get(uid) : null);
+
+      const baseSalary =
+        existing !== undefined
+          ? Number(existing.baseSalary) || 0
+          : fallback
+          ? Number(fallback.baseSalary) || 0
+          : 0;
+      const allowances =
+        existing !== undefined
+          ? Number(existing.allowances) || 0
+          : fallback
+          ? Number(fallback.allowances) || 0
+          : 0;
+      const deductions = existing ? Number(existing.deductions) || 0 : 0;
+      const paidAmount = existing ? Number(existing.paidAmount) || 0 : 0;
+
+      const totals = computeSalaryTotals({
+        baseSalary,
+        allowances,
+        deductions,
+        paidAmount,
+      });
+
+      const resolvedRole = roleKey || linkedUser?.role || 'other_staff';
+      const hasPortalAccount =
+        typeof sp.hasPortalAccount === 'boolean' ? sp.hasPortalAccount : Boolean(linkedUser);
+
+      entries.push({
+        _id: existing?._id || null,
+        staffKey: `profile:${profileIdStr}`,
+        staffUserId: linkedUser?._id || null,
+        staffProfileId: sp._id,
+        hasPortalAccount,
+        employeeId: sp.employeeId || linkedUser?.username || profileIdStr.slice(-5).toUpperCase(),
+        staffName: sp.fullName || linkedUser?.fullName || 'Staff Member',
+        username: linkedUser?.username || '',
+        staffRole: resolvedRole,
+        designation: sp.designation || formatRoleLabel(resolvedRole),
+        assignedClasses: Array.isArray(sp.assignedClasses) ? sp.assignedClasses : [],
+        assignedSubjects: Array.isArray(sp.assignedSubjects) ? sp.assignedSubjects : [],
+        payPeriod,
+        baseSalary,
+        allowances,
+        deductions,
+        netSalary: totals.netSalary,
+        paidAmount: totals.paidAmount,
+        balanceDue: totals.balanceDue,
+        status: totals.status,
+        paymentDate: existing?.paymentDate || '',
+        paymentMethod: existing?.paymentMethod || fallback?.paymentMethod || 'Cash',
+        remarks: existing?.remarks || '',
+      });
+    }
+
+    // Also include login staff users who don't yet have a StaffProfile document
+    for (const u of staffUsers) {
       const uid = String(u._id);
-      const sp = profileByUserId.get(uid);
+      if (seenUserIds.has(uid) || profileByUserId.has(uid)) continue;
+
       const existing = periodRecByUserId.get(uid);
       const fallback = latestByUserId.get(uid);
 
@@ -842,17 +987,19 @@ exports.getSalariesRoster = async (req, res) => {
         paidAmount,
       });
 
-      return {
+      entries.push({
         _id: existing?._id || null,
+        staffKey: `user:${uid}`,
         staffUserId: u._id,
-        staffProfileId: sp?._id || null,
-        employeeId: sp?.employeeId || u.username,
+        staffProfileId: null,
+        hasPortalAccount: true,
+        employeeId: u.username,
         staffName: u.fullName,
         username: u.username,
-        staffRole: sp?.staffRole || u.role,
-        designation: sp?.designation || (u.role === 'teacher' ? 'Faculty / Teacher' : 'Accountant'),
-        assignedClasses: Array.isArray(sp?.assignedClasses) ? sp.assignedClasses : [],
-        assignedSubjects: Array.isArray(sp?.assignedSubjects) ? sp.assignedSubjects : [],
+        staffRole: u.role,
+        designation: formatRoleLabel(u.role),
+        assignedClasses: [],
+        assignedSubjects: [],
         payPeriod,
         baseSalary,
         allowances,
@@ -864,12 +1011,12 @@ exports.getSalariesRoster = async (req, res) => {
         paymentDate: existing?.paymentDate || '',
         paymentMethod: existing?.paymentMethod || fallback?.paymentMethod || 'Cash',
         remarks: existing?.remarks || '',
-      };
-    });
+      });
+    }
 
-    roster.sort((a, b) => a.staffName.localeCompare(b.staffName));
+    entries.sort((a, b) => a.staffName.localeCompare(b.staffName));
 
-    return res.status(200).json({ payPeriod, roster });
+    return res.status(200).json({ payPeriod, roster: entries });
   } catch (err) {
     console.error('Get salaries roster error:', err);
     return res.status(500).json({ message: 'Failed to load staff & teacher salaries.' });
@@ -881,6 +1028,7 @@ exports.upsertSalaryRecord = async (req, res) => {
   try {
     const {
       staffUserId,
+      staffProfileId,
       payPeriod = currentMonthStr(),
       baseSalary = 0,
       allowances = 0,
@@ -891,16 +1039,34 @@ exports.upsertSalaryRecord = async (req, res) => {
       remarks = '',
     } = req.body;
 
-    if (!staffUserId) {
-      return res.status(400).json({ message: 'staffUserId is required.' });
+    if (!staffUserId && !staffProfileId) {
+      return res
+        .status(400)
+        .json({ message: 'staffUserId or staffProfileId is required.' });
     }
 
-    const user = await User.findById(staffUserId).select('fullName username role');
-    if (!user) {
-      return res.status(404).json({ message: 'Staff/teacher user not found.' });
+    let user = null;
+    let sp = null;
+
+    if (staffProfileId) {
+      sp = await StaffProfile.findById(staffProfileId).lean();
+      if (!sp) {
+        return res.status(404).json({ message: 'Staff profile not found.' });
+      }
+      if (sp.user) {
+        user = await User.findById(sp.user).select('fullName username role').lean();
+      }
+    } else if (staffUserId) {
+      user = await User.findById(staffUserId).select('fullName username role').lean();
+      sp = await StaffProfile.findOne({ user: staffUserId }).lean();
+      if (!sp && !user) {
+        sp = await StaffProfile.findById(staffUserId).lean();
+      }
+      if (!user && !sp) {
+        return res.status(404).json({ message: 'Staff/teacher record not found.' });
+      }
     }
 
-    const sp = await StaffProfile.findOne({ user: user._id }).lean();
     const totals = computeSalaryTotals({
       baseSalary,
       allowances,
@@ -913,18 +1079,35 @@ exports.upsertSalaryRecord = async (req, res) => {
       : currentMonthStr();
 
     const effectivePayDate =
-      totals.paidAmount > 0 ? normalizeDate(paymentDate, todayStr()) : paymentDate ? String(paymentDate).trim() : '';
+      totals.paidAmount > 0
+        ? normalizeDate(paymentDate, todayStr())
+        : paymentDate
+        ? String(paymentDate).trim()
+        : '';
+
+    const resolvedUserId = user?._id || sp?.user || null;
+    const resolvedProfileId = sp?._id || null;
+    const resolvedRole = sp?.staffRole || user?.role || 'other_staff';
+    const resolvedName = sp?.fullName || user?.fullName || 'Staff Member';
+    const resolvedEmployeeId =
+      sp?.employeeId ||
+      user?.username ||
+      (resolvedProfileId ? String(resolvedProfileId).slice(-5).toUpperCase() : 'EMP');
+
+    const matchFilter = resolvedProfileId
+      ? { staffProfile: resolvedProfileId, payPeriod: cleanPeriod }
+      : { staffUser: resolvedUserId, payPeriod: cleanPeriod };
 
     const record = await SalaryRecord.findOneAndUpdate(
-      { staffUser: user._id, payPeriod: cleanPeriod },
+      matchFilter,
       {
         $set: {
-          staffUser: user._id,
-          staffProfile: sp?._id || null,
-          employeeId: sp?.employeeId || user.username,
-          staffName: user.fullName,
-          staffRole: sp?.staffRole || user.role,
-          designation: sp?.designation || (user.role === 'teacher' ? 'Faculty / Teacher' : 'Accountant'),
+          staffUser: resolvedUserId,
+          staffProfile: resolvedProfileId,
+          employeeId: resolvedEmployeeId,
+          staffName: resolvedName,
+          staffRole: resolvedRole,
+          designation: sp?.designation || formatRoleLabel(resolvedRole),
           payPeriod: cleanPeriod,
           baseSalary: totals.baseSalary,
           allowances: totals.allowances,
@@ -944,7 +1127,7 @@ exports.upsertSalaryRecord = async (req, res) => {
     );
 
     return res.status(200).json({
-      message: `Salary record saved for ${user.fullName} (${cleanPeriod}).`,
+      message: `Salary record saved for ${resolvedName} (${cleanPeriod}).`,
       salary: record,
     });
   } catch (err) {

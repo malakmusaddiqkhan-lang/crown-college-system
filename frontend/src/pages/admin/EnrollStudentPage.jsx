@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Printer, CheckCircle2, AlertCircle, UserPlus } from 'lucide-react';
+import { Printer, CheckCircle2, AlertCircle, UserPlus, Sparkles } from 'lucide-react';
 import PortalLayout from '../../components/layout/PortalLayout';
 import AdmissionPrintSheet from '../../components/admin/AdmissionPrintSheet';
 import axiosClient from '../../api/axiosClient';
@@ -12,6 +12,14 @@ import {
 
 const DEFAULT_WING = ACADEMIC_WINGS.SCHOOL;
 
+const SESSION_OPTIONS = [
+  '2024-2026',
+  '2025-2026',
+  '2025-2027',
+  '2026-2027',
+  '2026-2028',
+];
+
 const INITIAL_FORM = {
   studentName: '',
   fatherName: '',
@@ -23,7 +31,7 @@ const INITIAL_FORM = {
   wing: DEFAULT_WING,
   programOrClass: PROGRAMS_BY_WING[DEFAULT_WING][0],
   section: 'Boys Rose',
-  sessionBatch: '2026',
+  sessionBatch: '2026-2027',
   photoUrl: '',
   guardian: {
     name: '',
@@ -52,13 +60,25 @@ const INITIAL_FORM = {
   password: '',
 };
 
+function sanitizeUsernameBase(raw) {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '-')
+    .replace(/[^a-z0-9._-]/g, '');
+}
+
 const EnrollStudentPage = () => {
   const [form, setForm] = useState(INITIAL_FORM);
+  const [isCustomSession, setIsCustomSession] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [suggestingUsername, setSuggestingUsername] = useState(false);
   const [error, setError] = useState('');
+  const [infoNote, setInfoNote] = useState('');
   const [enrolledRecord, setEnrolledRecord] = useState(null);
 
   const showPreviousAcademics = COLLEGE_OR_DIT_PROGRAMS.includes(form.programOrClass);
+  const isPharmBWing = form.wing === ACADEMIC_WINGS.PHARM_B;
 
   const handleWingChange = (newWing) => {
     const firstProgram = PROGRAMS_BY_WING[newWing]?.[0] || '';
@@ -79,13 +99,71 @@ const EnrollStudentPage = () => {
     reader.readAsDataURL(file);
   };
 
+  const handleSuggestUniqueUsername = async () => {
+    const base =
+      sanitizeUsernameBase(form.username) ||
+      sanitizeUsernameBase(form.officeUse.regNumber) ||
+      sanitizeUsernameBase(form.studentName) ||
+      'student';
+
+    setSuggestingUsername(true);
+    setInfoNote('');
+    try {
+      const res = await axiosClient.get('/admin/students');
+      const existingList = res.data?.data || [];
+      const takenSet = new Set(
+        existingList
+          .map((st) => String(st?.user?.username || '').trim().toLowerCase())
+          .filter(Boolean)
+      );
+
+      let candidate = base;
+      const sessionSuffix = String(form.sessionBatch || '')
+        .trim()
+        .replace(/[^a-z0-9-]/gi, '');
+
+      if (takenSet.has(candidate.toLowerCase())) {
+        if (sessionSuffix && !takenSet.has(`${base}-${sessionSuffix}`.toLowerCase())) {
+          candidate = `${base}-${sessionSuffix}`;
+        } else {
+          let counter = 2;
+          while (takenSet.has(`${base}-${counter}`.toLowerCase())) {
+            counter += 1;
+          }
+          candidate = `${base}-${counter}`;
+        }
+      }
+
+      setForm((prev) => ({ ...prev, username: candidate }));
+      setError('');
+      setInfoNote(`Username "${candidate}" is available.`);
+    } catch {
+      const fallback = `${base}-${Date.now().toString().slice(-4)}`;
+      setForm((prev) => ({ ...prev, username: fallback }));
+      setInfoNote(`Generated candidate username "${fallback}".`);
+    } finally {
+      setSuggestingUsername(false);
+    }
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    setInfoNote('');
     setSubmitting(true);
 
     try {
-      const res = await axiosClient.post('/admin/students', form);
+      const payload = {
+        ...form,
+        username: String(form.username).trim(),
+        sessionBatch: String(form.sessionBatch).trim(),
+        officeUse: {
+          ...form.officeUse,
+          regNumber: String(form.officeUse.regNumber).trim(),
+        },
+      };
+
+      const res = await axiosClient.post('/admin/students', payload);
       if (res.data?.success) {
         setEnrolledRecord({
           student: res.data.data.student,
@@ -99,6 +177,10 @@ const EnrollStudentPage = () => {
       setSubmitting(false);
     }
   };
+
+  const selectedSessionPreset = SESSION_OPTIONS.includes(form.sessionBatch)
+    ? form.sessionBatch
+    : 'CUSTOM';
 
   return (
     <PortalLayout title="Admin — New Student Admission" navItems={ADMIN_NAV}>
@@ -132,6 +214,9 @@ const EnrollStudentPage = () => {
                   type="button"
                   onClick={() => {
                     setEnrolledRecord(null);
+                    setIsCustomSession(false);
+                    setError('');
+                    setInfoNote('');
                     setForm(INITIAL_FORM);
                   }}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-white border border-slate-300 text-slate-800 text-xs font-semibold"
@@ -151,8 +236,14 @@ const EnrollStudentPage = () => {
           <form onSubmit={handleSubmit} className="space-y-6">
             {error && (
               <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2">
-                <AlertCircle size={16} />
+                <AlertCircle size={16} className="shrink-0" />
                 <span>{error}</span>
+              </div>
+            )}
+
+            {infoNote && !error && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs">
+                {infoNote}
               </div>
             )}
 
@@ -278,14 +369,41 @@ const EnrollStudentPage = () => {
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
                     Session / Batch *
                   </label>
-                  <input
-                    type="text"
-                    required
-                    value={form.sessionBatch}
-                    onChange={(e) => setForm({ ...form, sessionBatch: e.target.value })}
-                    placeholder="e.g., 2026 or 2026-2027"
-                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-                  />
+                  <select
+                    value={isCustomSession ? 'CUSTOM' : selectedSessionPreset}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === 'CUSTOM') {
+                        setIsCustomSession(true);
+                      } else {
+                        setIsCustomSession(false);
+                        setForm({ ...form, sessionBatch: val });
+                      }
+                    }}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                  >
+                    {SESSION_OPTIONS.map((sess) => (
+                      <option key={sess} value={sess}>
+                        Session {sess}
+                      </option>
+                    ))}
+                    <option value="CUSTOM">Custom Session...</option>
+                  </select>
+                  {(isCustomSession || selectedSessionPreset === 'CUSTOM') && (
+                    <input
+                      type="text"
+                      required
+                      value={form.sessionBatch}
+                      onChange={(e) => setForm({ ...form, sessionBatch: e.target.value })}
+                      placeholder="e.g., 2025-2027 or 2026-2028"
+                      className="mt-2 w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                    />
+                  )}
+                  {isPharmBWing && (
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      2-year Pharmacy program — distinguish batches by session (e.g., 2025-2027 vs 2026-2028).
+                    </p>
+                  )}
                 </div>
 
                 <div className="sm:col-span-2 lg:col-span-2">
@@ -329,11 +447,11 @@ const EnrollStudentPage = () => {
               </div>
             </div>
 
-            {/* Conditional Section: Previous Academic Record (FSc / ICS / DIT Only) */}
+            {/* Conditional Section: Previous Academic Record (FSc / ICS / DIT / PHARM:B) */}
             {showPreviousAcademics && (
               <div className="bg-sky-50/70 rounded-xl border border-sky-200 p-5">
                 <h2 className="text-sm font-bold text-blue-950 uppercase tracking-wide border-b border-sky-200 pb-2.5 mb-4">
-                  Previous Academic Record (FSc / ICS / DIT)
+                  Previous Academic Record (FSc / ICS / DIT / PHARM:B)
                 </h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
                   <div className="lg:col-span-2">
@@ -587,14 +705,18 @@ const EnrollStudentPage = () => {
                     type="text"
                     required
                     value={form.officeUse.regNumber}
-                    onChange={(e) =>
-                      setForm({
-                        ...form,
-                        officeUse: { ...form.officeUse, regNumber: e.target.value },
-                        username: form.username || e.target.value.toLowerCase(),
-                      })
-                    }
-                    placeholder="e.g., 1672-26"
+                    onChange={(e) => {
+                      const nextReg = e.target.value;
+                      setForm((prev) => ({
+                        ...prev,
+                        officeUse: { ...prev.officeUse, regNumber: nextReg },
+                        username:
+                          !prev.username || prev.username === prev.officeUse.regNumber.toLowerCase()
+                            ? nextReg.trim().toLowerCase()
+                            : prev.username,
+                      }));
+                    }}
+                    placeholder="e.g., PHB-001 or 1672-26"
                     className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
                   />
                 </div>
@@ -650,15 +772,30 @@ const EnrollStudentPage = () => {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Student Portal Login Username *
-                  </label>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Student Portal Login Username *
+                    </label>
+                    <button
+                      type="button"
+                      disabled={suggestingUsername}
+                      onClick={handleSuggestUniqueUsername}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-900 hover:underline disabled:opacity-50"
+                    >
+                      <Sparkles size={12} />
+                      <span>{suggestingUsername ? 'Checking...' : 'Auto-Unique'}</span>
+                    </button>
+                  </div>
                   <input
                     type="text"
                     required
                     value={form.username}
-                    onChange={(e) => setForm({ ...form, username: e.target.value })}
-                    placeholder="e.g., 1672-26"
+                    onChange={(e) => {
+                      setError('');
+                      setInfoNote('');
+                      setForm({ ...form, username: e.target.value });
+                    }}
+                    placeholder="e.g., phb-26-001"
                     className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg font-mono"
                   />
                 </div>

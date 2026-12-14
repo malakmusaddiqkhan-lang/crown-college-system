@@ -10,9 +10,11 @@ const EXPENSE_CATEGORIES = [
   'Lab, Library & Academic Supplies',
   'Stationery, Janitorial & Hygiene',
   'Transport & Fleet',
+  'Daily routine',
+  'RENT',
+  'Guest',
   'Marketing, Events & Miscellaneous',
 ];
-
 const FEE_HEAD_CATEGORIES = [
   'Tuition',
   'Admission',
@@ -725,20 +727,25 @@ export default function AccountantDashboard() {
   }
 
   async function handleSaveSalaryRow(row) {
-    setSavingSalaryId(String(row.staffUserId));
-    setBanner(null);
-    try {
-      const res = await axiosClient.put('/accountant/salaries', {
-        staffUserId: row.staffUserId,
-        payPeriod,
-        baseSalary: Number(row.baseSalary) || 0,
-        allowances: Number(row.allowances) || 0,
-        deductions: Number(row.deductions) || 0,
-        paidAmount: Number(row.paidAmount) || 0,
-        paymentDate: row.paymentDate || (Number(row.paidAmount) > 0 ? todayStr() : ''),
-        paymentMethod: row.paymentMethod || 'Cash',
-        remarks: row.remarks || '',
-      });
+    const rowKey = String(
+    row.staffKey || row.staffProfileId || row.staffUserId || ''
+  );
+  setSavingSalaryId(rowKey);
+  setBanner(null);
+  try {
+    const res = await axiosClient.put('/accountant/salaries', {
+      staffUserId: row.staffUserId || null,
+      staffProfileId: row.staffProfileId || null,
+      payPeriod,
+      baseSalary: Number(row.baseSalary) || 0,
+      allowances: Number(row.allowances) || 0,
+      deductions: Number(row.deductions) || 0,
+      paidAmount: Number(row.paidAmount) || 0,
+      paymentDate:
+        row.paymentDate || (Number(row.paidAmount) > 0 ? todayStr() : ''),
+      paymentMethod: row.paymentMethod || 'Cash',
+      remarks: row.remarks || '',
+    });
       setBanner({ type: 'success', text: res.data?.message || 'Salary saved.' });
       await Promise.all([loadSalaries(), loadOverview()]);
     } catch (err) {
@@ -1005,18 +1012,26 @@ export default function AccountantDashboard() {
             {/* Program-wise Collected Revenue & Expenses Breakdown */}
             <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2.5">
-                <div>
-                  <h3 className="text-sm sm:text-base font-bold text-slate-800">
-                    Revenue & Expenses by Program (School, College / FSc, DIT & Pharm-B)
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Collected fee revenue and recorded expenses separated per wing/program alongside overall totals.
-                  </p>
-                </div>
-                <span className="text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full">
-                  Total Revenue: {formatRs(kpis.totalCollectedRevenue)}
-                </span>
-              </div>
+  <div>
+    <h3 className="text-sm sm:text-base font-bold text-slate-800">
+      Revenue &amp; Expenses by Program (School, College / FSc, DIT &amp; Pharm-B)
+    </h3>
+    <p className="text-xs text-slate-500">
+      Collected fee revenue (gross) and recorded expenses separated per wing/program alongside overall totals.
+    </p>
+  </div>
+  <div className="flex flex-wrap items-center gap-2">
+    <span className="text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-full">
+      Gross Total Revenue: {formatRs(kpis.grossCollectedRevenue ?? kpis.totalCollectedRevenue ?? 0)}
+    </span>
+    <span className="text-xs font-bold text-rose-800 bg-rose-50 border border-rose-200 px-3 py-1 rounded-full">
+      Total Expenses + Salaries: {formatRs(kpis.totalExpensesWithPaidSalaries ?? 0)}
+    </span>
+    <span className="text-xs font-bold text-blue-950 bg-blue-50 border border-blue-200 px-3 py-1 rounded-full">
+      Net After Expenses: {formatRs(kpis.netRevenueAfterExpenses ?? kpis.netProfit ?? 0)}
+    </span>
+  </div>
+</div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 {[
@@ -2145,22 +2160,34 @@ export default function AccountantDashboard() {
                       </td>
                     </tr>
                   ) : (
-                    filteredSalaries.map((row) => (
-                      <tr key={row.staffUserId} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-3">
-                          <p className="font-semibold text-slate-800">{row.staffName}</p>
-                          <p className="text-xs text-slate-500">
-                            {row.employeeId} • <span className="capitalize">{row.staffRole}</span>
-                          </p>
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <input
-                            type="number"
-                            min="0"
-                            value={row.baseSalary}
-                            onChange={(e) =>
-                              updateSalaryRowField(row.staffUserId, 'baseSalary', e.target.value)
-                            }
+                    filteredSalaries.map((row, index) => {
+  const rowKey = String(
+    row.staffKey || row.staffProfileId || row.staffUserId || `${row.employeeId}-${index}`
+  );
+  return (
+    <tr key={rowKey} className="hover:bg-slate-50">
+      <td className="py-2.5 px-3">
+        <p className="font-semibold text-slate-800">
+          {row.staffName}
+          {row.hasPortalAccount === false && (
+            <span className="ml-1 inline-block rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+              Non-Login
+            </span>
+          )}
+        </p>
+        <p className="text-xs text-slate-500">
+          {row.employeeId} •{' '}
+          <span className="capitalize">{row.designation || row.staffRole}</span>
+        </p>
+      </td>
+      <td className="py-2.5 px-3">
+        <input
+          type="number"
+          min="0"
+          value={row.baseSalary}
+          onChange={(e) =>
+            updateSalaryRowField(rowKey, 'baseSalary', e.target.value)
+          }
                             className="w-24 rounded border border-slate-300 px-2 py-1 text-xs"
                           />
                         </td>
@@ -2235,8 +2262,8 @@ export default function AccountantDashboard() {
                           </button>
                         </td>
                       </tr>
-                    ))
-                  )}
+                   );
+       }))}
                 </tbody>
               </table>
             </div>

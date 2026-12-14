@@ -5,15 +5,17 @@ const salaryRecordSchema = new mongoose.Schema(
     staffUser: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
-      required: true,
+      required: false,
+      default: null,
     },
     staffProfile: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'StaffProfile',
+      default: null,
     },
     employeeId: { type: String, required: true, trim: true },
     staffName: { type: String, required: true, trim: true },
-    staffRole: { type: String, trim: true, default: 'teacher' }, // teacher, accountant, etc.
+    staffRole: { type: String, trim: true, default: 'teacher' }, // teacher, accountant, clerk, class_4, peon, security_guard, etc.
     designation: { type: String, trim: true, default: '' },
     payPeriod: { type: String, required: true, trim: true }, // YYYY-MM, e.g. "2026-11"
 
@@ -43,6 +45,13 @@ const salaryRecordSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
-salaryRecordSchema.index({ staffUser: 1, payPeriod: 1 }, { unique: true });
+salaryRecordSchema.index(
+  { staffUser: 1, payPeriod: 1 },
+  { unique: true, partialFilterExpression: { staffUser: { $type: 'objectId' } } }
+);
+salaryRecordSchema.index(
+  { staffProfile: 1, payPeriod: 1 },
+  { unique: true, partialFilterExpression: { staffProfile: { $type: 'objectId' } } }
+);
 
 module.exports = mongoose.model('SalaryRecord', salaryRecordSchema);

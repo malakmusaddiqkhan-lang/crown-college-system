@@ -6,6 +6,9 @@ const EXPENSE_CATEGORIES = [
   'Lab, Library & Academic Supplies',
   'Stationery, Janitorial & Hygiene',
   'Transport & Fleet',
+  'Daily routine',
+  'RENT',
+  'Guest',
   'Marketing, Events & Miscellaneous',
 ];
 

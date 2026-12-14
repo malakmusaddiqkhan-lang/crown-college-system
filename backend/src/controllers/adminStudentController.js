@@ -2,7 +2,42 @@ const mongoose = require('mongoose');
 const User = require('../models/User');
 const StudentProfile = require('../models/StudentProfile');
 
+function formatDuplicateKeyError(error) {
+  if (!error || error.code !== 11000) return null;
+
+  const keyPattern = error.keyPattern || {};
+  const keyValue = error.keyValue || {};
+
+  if (Object.prototype.hasOwnProperty.call(keyPattern, 'username') || keyValue.username) {
+    const val = keyValue.username ? ` "${keyValue.username}"` : '';
+    return {
+      status: 409,
+      message: `Username${val} is already in use. Please enter a different Student Portal Login Username (or use Auto-Unique).`,
+      code: 'DUPLICATE_USERNAME',
+    };
+  }
+
+  if (
+    Object.prototype.hasOwnProperty.call(keyPattern, 'officeUse.regNumber') ||
+    keyValue['officeUse.regNumber']
+  ) {
+    const val = keyValue['officeUse.regNumber'] ? ` "${keyValue['officeUse.regNumber']}"` : '';
+    return {
+      status: 409,
+      message: `Registration #${val} already exists. Please enter a unique Registration #.`,
+      code: 'DUPLICATE_REG_NUMBER',
+    };
+  }
+
+  return {
+    status: 409,
+    message: 'A student or user record with one of these unique values already exists.',
+    code: 'DUPLICATE_RECORD',
+  };
+}
+
 const enrollStudent = async (req, res, next) => {
+  let createdUser = null;
   try {
     const {
       username,
@@ -55,7 +90,21 @@ const enrollStudent = async (req, res, next) => {
     const exactUsername = String(username).trim();
     const plainPassword = String(password);
 
-    const user = await User.create({
+    const existingUser = await User.findOne({
+      username: new RegExp(`^${exactUsername.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'),
+    })
+      .select('_id username')
+      .lean();
+
+    if (existingUser) {
+      return res.status(409).json({
+        success: false,
+        message: `Username "${exactUsername}" is already in use. Please choose another username.`,
+        code: 'DUPLICATE_USERNAME',
+      });
+    }
+
+    createdUser = await User.create({
       fullName: String(studentName).trim(),
       username: exactUsername,
       password: plainPassword,
@@ -67,7 +116,7 @@ const enrollStudent = async (req, res, next) => {
     });
 
     const studentProfile = await StudentProfile.create({
-      user: user._id,
+      user: createdUser._id,
       studentName: String(studentName).trim(),
       fatherName: String(fatherName).trim(),
       dob,
@@ -106,34 +155,47 @@ const enrollStudent = async (req, res, next) => {
       message: 'Student enrolled and Student Portal credentials created.',
       data: {
         user: {
-          id: user._id,
-          username: user.username,
-          portalPassword: user.portalPassword,
-          role: user.role,
-          isActive: user.isActive,
-          mustChangePassword: user.mustChangePassword,
+          id: createdUser._id,
+          username: createdUser.username,
+          portalPassword: createdUser.portalPassword,
+          role: createdUser.role,
+          isActive: createdUser.isActive,
+          mustChangePassword: createdUser.mustChangePassword,
         },
         student: studentProfile,
       },
     });
   } catch (error) {
+    if (createdUser?._id) {
+      await User.findByIdAndDelete(createdUser._id).catch(() => {});
+    }
+    const dupInfo = formatDuplicateKeyError(error);
+    if (dupInfo) {
+      return res.status(dupInfo.status).json({
+        success: false,
+        message: dupInfo.message,
+        code: dupInfo.code,
+      });
+    }
     next(error);
   }
 };
 
 const getStudents = async (req, res, next) => {
   try {
-    const { wing, programOrClass, search } = req.query;
+    const { wing, programOrClass, sessionBatch, search } = req.query;
     const filter = {};
 
     if (wing) filter.wing = wing;
     if (programOrClass) filter.programOrClass = programOrClass;
+    if (sessionBatch) filter.sessionBatch = String(sessionBatch).trim();
 
     if (search && String(search).trim()) {
       const q = String(search).trim();
       filter.$or = [
         { studentName: { $regex: q, $options: 'i' } },
         { fatherName: { $regex: q, $options: 'i' } },
+        { sessionBatch: { $regex: q, $options: 'i' } },
         { 'officeUse.regNumber': { $regex: q, $options: 'i' } },
         { 'guardian.cnic': { $regex: q, $options: 'i' } },
         { contactNumber: { $regex: q, $options: 'i' } },
@@ -270,6 +332,14 @@ const updateStudent = async (req, res, next) => {
       data: populated,
     });
   } catch (error) {
+    const dupInfo = formatDuplicateKeyError(error);
+    if (dupInfo) {
+      return res.status(dupInfo.status).json({
+        success: false,
+        message: dupInfo.message,
+        code: dupInfo.code,
+      });
+    }
     next(error);
   }
 };
