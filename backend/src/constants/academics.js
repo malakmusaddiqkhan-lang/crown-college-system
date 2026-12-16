@@ -2,7 +2,13 @@ const ACADEMIC_WINGS = {
   SCHOOL: 'School Wing (Nursery - 10th)',
   INTERMEDIATE: 'Intermediate Wing (FSc / ICS)',
   DIPLOMA: 'Technical Diploma Wing (DIT)',
+  PHARM_B: 'Pharmacy Wing (PHARM:B)',
 };
+
+const PHARM_B_PROGRAMS = [
+  'Pharm-B 1st Year',
+  'Pharm-B 2nd Year',
+];
 
 const PROGRAMS_BY_WING = {
   [ACADEMIC_WINGS.SCHOOL]: [
@@ -31,12 +37,27 @@ const PROGRAMS_BY_WING = {
     'DIT 1st Year (Semester-I)',
     'DIT 1st Year (Semester-II)',
   ],
+  [ACADEMIC_WINGS.PHARM_B]: PHARM_B_PROGRAMS,
 };
+
+const COLLEGE_OR_DIT_PROGRAMS = [
+  'FSc Pre-Medical (Part-I)',
+  'FSc Pre-Medical (Part-II)',
+  'FSc Pre-Engineering (Part-I)',
+  'FSc Pre-Engineering (Part-II)',
+  'Computer Science / ICS (Part-I)',
+  'Computer Science / ICS (Part-II)',
+  'DIT 1st Year (Semester-I)',
+  'DIT 1st Year (Semester-II)',
+  ...PHARM_B_PROGRAMS,
+];
 
 const ROLES = ['admin', 'teacher', 'student', 'accountant'];
 
 module.exports = {
   ACADEMIC_WINGS,
+  PHARM_B_PROGRAMS,
   PROGRAMS_BY_WING,
+  COLLEGE_OR_DIT_PROGRAMS,
   ROLES,
 };
