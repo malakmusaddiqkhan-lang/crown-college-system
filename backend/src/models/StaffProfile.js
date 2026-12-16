@@ -5,8 +5,7 @@ const staffProfileSchema = new mongoose.Schema(
     user: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
-      default: null,
-      index: { unique: true, sparse: true },
+      default: undefined,
     },
     staffRole: {
       type: String,
@@ -42,6 +41,15 @@ const staffProfileSchema = new mongoose.Schema(
     joiningDate: { type: String, default: '' },
   },
   { timestamps: true }
+);
+
+// Only enforce unique `user` when `user` is an actual ObjectId (ignores null / omitted for non-login staff)
+staffProfileSchema.index(
+  { user: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { user: { $type: 'objectId' } },
+  }
 );
 
 module.exports = mongoose.model('StaffProfile', staffProfileSchema);

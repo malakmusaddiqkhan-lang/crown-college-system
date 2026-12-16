@@ -73,7 +73,6 @@ const createStaffAccount = async (req, res, next) => {
           : `STF-${Date.now().toString().slice(-6)}`;
 
       const staffProfile = await StaffProfile.create({
-        user: null,
         staffRole: 'staff_non_login',
         hasPortalAccount: false,
         fullName: cleanName,
@@ -265,7 +264,12 @@ const getAllUsers = async (req, res, next) => {
 
     if (includeNonLogin) {
       const nonLoginFilter = {
-        $or: [{ hasPortalAccount: false }, { staffRole: 'staff_non_login' }, { user: null }],
+        $or: [
+          { hasPortalAccount: false },
+          { staffRole: 'staff_non_login' },
+          { user: null },
+          { user: { $exists: false } },
+        ],
       };
       if (q) {
         nonLoginFilter.$and = [
