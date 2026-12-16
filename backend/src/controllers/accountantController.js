@@ -843,6 +843,7 @@ exports.deleteExpense = async (req, res) => {
 };
 
 // GET /api/accountant/salaries?payPeriod=YYYY-MM
+// GET /api/accountant/salaries?payPeriod=YYYY-MM
 exports.getSalariesRoster = async (req, res) => {
   try {
     const payPeriod =
@@ -899,23 +900,23 @@ exports.getSalariesRoster = async (req, res) => {
       const profileIdStr = String(sp._id);
       const existing =
         periodRecByProfileId.get(profileIdStr) ||
-        (uid ? periodRecByUserId.get(uid) : null);
+        (uid ? periodRecByUserId.get(uid) : null) ||
+        null;
       const fallback =
         latestByProfileId.get(profileIdStr) ||
-        (uid ? latestByUserId.get(uid) : null);
+        (uid ? latestByUserId.get(uid) : null) ||
+        null;
 
-      const baseSalary =
-        existing !== undefined
-          ? Number(existing.baseSalary) || 0
-          : fallback
-          ? Number(fallback.baseSalary) || 0
-          : 0;
-      const allowances =
-        existing !== undefined
-          ? Number(existing.allowances) || 0
-          : fallback
-          ? Number(fallback.allowances) || 0
-          : 0;
+      const baseSalary = existing
+        ? Number(existing.baseSalary) || 0
+        : fallback
+        ? Number(fallback.baseSalary) || 0
+        : 0;
+      const allowances = existing
+        ? Number(existing.allowances) || 0
+        : fallback
+        ? Number(fallback.allowances) || 0
+        : 0;
       const deductions = existing ? Number(existing.deductions) || 0 : 0;
       const paidAmount = existing ? Number(existing.paidAmount) || 0 : 0;
 
@@ -962,21 +963,19 @@ exports.getSalariesRoster = async (req, res) => {
       const uid = String(u._id);
       if (seenUserIds.has(uid) || profileByUserId.has(uid)) continue;
 
-      const existing = periodRecByUserId.get(uid);
-      const fallback = latestByUserId.get(uid);
+      const existing = periodRecByUserId.get(uid) || null;
+      const fallback = latestByUserId.get(uid) || null;
 
-      const baseSalary =
-        existing !== undefined
-          ? Number(existing.baseSalary) || 0
-          : fallback
-          ? Number(fallback.baseSalary) || 0
-          : 0;
-      const allowances =
-        existing !== undefined
-          ? Number(existing.allowances) || 0
-          : fallback
-          ? Number(fallback.allowances) || 0
-          : 0;
+      const baseSalary = existing
+        ? Number(existing.baseSalary) || 0
+        : fallback
+        ? Number(fallback.baseSalary) || 0
+        : 0;
+      const allowances = existing
+        ? Number(existing.allowances) || 0
+        : fallback
+        ? Number(fallback.allowances) || 0
+        : 0;
       const deductions = existing ? Number(existing.deductions) || 0 : 0;
       const paidAmount = existing ? Number(existing.paidAmount) || 0 : 0;
 
@@ -1022,6 +1021,7 @@ exports.getSalariesRoster = async (req, res) => {
     return res.status(500).json({ message: 'Failed to load staff & teacher salaries.' });
   }
 };
+
 
 // PUT /api/accountant/salaries
 exports.upsertSalaryRecord = async (req, res) => {

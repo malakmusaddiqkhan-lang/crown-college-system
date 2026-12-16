@@ -405,15 +405,22 @@ export default function AccountantDashboard() {
     }
   }, [expenseFilterCategory, expenseSearch]);
 
-  const loadSalaries = useCallback(async () => {
+   const loadSalaries = useCallback(async () => {
     setLoadingSalaries(true);
     try {
       const res = await axiosClient.get('/accountant/salaries', {
         params: { payPeriod },
       });
-      setSalaryRoster(res.data?.roster || []);
+      const rosterList = Array.isArray(res.data?.roster)
+        ? res.data.roster
+        : Array.isArray(res.data?.data)
+        ? res.data.data
+        : Array.isArray(res.data?.salaries)
+        ? res.data.salaries
+        : [];
+      setSalaryRoster(rosterList);
     } catch (err) {
-      console.error('Salaries load error:', err);
+      console.error('Salaries load error:', err.response?.data || err);
     } finally {
       setLoadingSalaries(false);
     }
@@ -707,10 +714,18 @@ export default function AccountantDashboard() {
     }
   }
 
-  function updateSalaryRowField(staffUserId, field, value) {
+    function updateSalaryRowField(rowKeyOrUserId, field, value) {
     setSalaryRoster((prev) =>
-      prev.map((row) => {
-        if (String(row.staffUserId) !== String(staffUserId)) return row;
+      prev.map((row, index) => {
+        const computedRowKey = String(
+          row.staffKey || row.staffProfileId || row.staffUserId || `${row.employeeId}-${index}`
+        );
+        const matchesRow =
+          computedRowKey === String(rowKeyOrUserId) ||
+          (row.staffUserId && String(row.staffUserId) === String(rowKeyOrUserId));
+
+        if (!matchesRow) return row;
+
         const updated = { ...row, [field]: value };
         const base = Number(updated.baseSalary) || 0;
         const allow = Number(updated.allowances) || 0;
@@ -728,24 +743,24 @@ export default function AccountantDashboard() {
 
   async function handleSaveSalaryRow(row) {
     const rowKey = String(
-    row.staffKey || row.staffProfileId || row.staffUserId || ''
-  );
-  setSavingSalaryId(rowKey);
-  setBanner(null);
-  try {
-    const res = await axiosClient.put('/accountant/salaries', {
-      staffUserId: row.staffUserId || null,
-      staffProfileId: row.staffProfileId || null,
-      payPeriod,
-      baseSalary: Number(row.baseSalary) || 0,
-      allowances: Number(row.allowances) || 0,
-      deductions: Number(row.deductions) || 0,
-      paidAmount: Number(row.paidAmount) || 0,
-      paymentDate:
-        row.paymentDate || (Number(row.paidAmount) > 0 ? todayStr() : ''),
-      paymentMethod: row.paymentMethod || 'Cash',
-      remarks: row.remarks || '',
-    });
+      row.staffKey || row.staffProfileId || row.staffUserId || ''
+    );
+    setSavingSalaryId(rowKey);
+    setBanner(null);
+    try {
+      const res = await axiosClient.put('/accountant/salaries', {
+        staffUserId: row.staffUserId || null,
+        staffProfileId: row.staffProfileId || null,
+        payPeriod,
+        baseSalary: Number(row.baseSalary) || 0,
+        allowances: Number(row.allowances) || 0,
+        deductions: Number(row.deductions) || 0,
+        paidAmount: Number(row.paidAmount) || 0,
+        paymentDate:
+          row.paymentDate || (Number(row.paidAmount) > 0 ? todayStr() : ''),
+        paymentMethod: row.paymentMethod || 'Cash',
+        remarks: row.remarks || '',
+      });
       setBanner({ type: 'success', text: res.data?.message || 'Salary saved.' });
       await Promise.all([loadSalaries(), loadOverview()]);
     } catch (err) {
@@ -761,12 +776,10 @@ export default function AccountantDashboard() {
   const filteredSalaries = useMemo(() => {
     if (!salarySearch.trim()) return salaryRoster;
     const q = salarySearch.trim().toLowerCase();
-    return salaryRoster.filter(
-      (r) =>
-        r.staffName.toLowerCase().includes(q) ||
-        r.employeeId.toLowerCase().includes(q) ||
-        r.designation.toLowerCase().includes(q) ||
-        r.staffRole.toLowerCase().includes(q)
+    return salaryRoster.filter((r) =>
+      [r.staffName, r.employeeId, r.designation, r.staffRole]
+        .filter(Boolean)
+        .some((val) => String(val).toLowerCase().includes(q))
     );
   }, [salaryRoster, salarySearch]);
 
@@ -899,6 +912,7 @@ export default function AccountantDashboard() {
             />
           </div>
         </div>
+
 
         {/* Navigation Tabs */}
         <div className="flex flex-wrap gap-2">
@@ -2101,174 +2115,176 @@ export default function AccountantDashboard() {
           </div>
         )}
 
-        {/* ================= TAB 4: TEACHER & STAFF SALARIES ================= */}
-        {activeTab === 'salaries' && (
-          <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
-              <div>
-                <h3 className="text-sm sm:text-base font-bold text-slate-800">
-                  Teacher & Staff Salary Ledger
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Set base salaries, allowances, deductions, and paid amounts per month. Paid salaries automatically update total expenses and net profit.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <label className="text-xs font-semibold text-slate-600">Pay Month:</label>
-                <input
-                  type="month"
-                  value={payPeriod}
-                  onChange={(e) => setPayPeriod(e.target.value || currentMonthStr())}
-                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs sm:text-sm"
-                />
-                <input
-                  type="text"
-                  value={salarySearch}
-                  onChange={(e) => setSalarySearch(e.target.value)}
-                  placeholder="Search teacher / staff..."
-                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs sm:text-sm"
-                />
-              </div>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs sm:text-sm">
-                <thead>
-                  <tr className="border-b bg-slate-50 text-xs uppercase text-slate-600">
-                    <th className="py-2.5 px-3">Staff / Teacher</th>
-                    <th className="py-2.5 px-3">Base (Rs.)</th>
-                    <th className="py-2.5 px-3">Allowances</th>
-                    <th className="py-2.5 px-3">Deductions</th>
-                    <th className="py-2.5 px-3">Net Salary</th>
-                    <th className="py-2.5 px-3">Paid (Rs.)</th>
-                    <th className="py-2.5 px-3">Method</th>
-                    <th className="py-2.5 px-3">Status</th>
-                    <th className="py-2.5 px-3">Save</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {loadingSalaries ? (
-                    <tr>
-                      <td colSpan="9" className="py-6 text-center text-slate-500">
-                        Loading staff & teacher salaries...
-                      </td>
-                    </tr>
-                  ) : filteredSalaries.length === 0 ? (
-                    <tr>
-                      <td colSpan="9" className="py-6 text-center text-slate-500">
-                        No teachers or staff found.
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredSalaries.map((row, index) => {
-  const rowKey = String(
-    row.staffKey || row.staffProfileId || row.staffUserId || `${row.employeeId}-${index}`
-  );
-  return (
-    <tr key={rowKey} className="hover:bg-slate-50">
-      <td className="py-2.5 px-3">
-        <p className="font-semibold text-slate-800">
-          {row.staffName}
-          {row.hasPortalAccount === false && (
-            <span className="ml-1 inline-block rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
-              Non-Login
-            </span>
-          )}
-        </p>
+       {/* ================= TAB 4: TEACHER & STAFF SALARIES ================= */}
+{activeTab === 'salaries' && (
+  <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-4">
+    <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
+      <div>
+        <h3 className="text-sm sm:text-base font-bold text-slate-800">
+          Teacher &amp; Staff Salary Ledger
+        </h3>
         <p className="text-xs text-slate-500">
-          {row.employeeId} •{' '}
-          <span className="capitalize">{row.designation || row.staffRole}</span>
+          Set base salaries, allowances, deductions, and paid amounts per month. Paid salaries automatically update total expenses and net profit.
         </p>
-      </td>
-      <td className="py-2.5 px-3">
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="text-xs font-semibold text-slate-600">Pay Month:</label>
         <input
-          type="number"
-          min="0"
-          value={row.baseSalary}
-          onChange={(e) =>
-            updateSalaryRowField(rowKey, 'baseSalary', e.target.value)
-          }
-                            className="w-24 rounded border border-slate-300 px-2 py-1 text-xs"
-                          />
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <input
-                            type="number"
-                            min="0"
-                            value={row.allowances}
-                            onChange={(e) =>
-                              updateSalaryRowField(row.staffUserId, 'allowances', e.target.value)
-                            }
-                            className="w-20 rounded border border-slate-300 px-2 py-1 text-xs"
-                          />
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <input
-                            type="number"
-                            min="0"
-                            value={row.deductions}
-                            onChange={(e) =>
-                              updateSalaryRowField(row.staffUserId, 'deductions', e.target.value)
-                            }
-                            className="w-20 rounded border border-slate-300 px-2 py-1 text-xs"
-                          />
-                        </td>
-                        <td className="py-2.5 px-3 font-bold text-slate-900">
-                          {formatRs(row.netSalary)}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <input
-                            type="number"
-                            min="0"
-                            value={row.paidAmount}
-                            onChange={(e) =>
-                              updateSalaryRowField(row.staffUserId, 'paidAmount', e.target.value)
-                            }
-                            className="w-24 rounded border border-slate-300 px-2 py-1 text-xs"
-                          />
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <select
-                            value={row.paymentMethod || 'Cash'}
-                            onChange={(e) =>
-                              updateSalaryRowField(row.staffUserId, 'paymentMethod', e.target.value)
-                            }
-                            className="rounded border border-slate-300 px-2 py-1 text-xs"
-                          >
-                            {PAYMENT_METHODS.map((m) => (
-                              <option key={m} value={m}>
-                                {m}
-                              </option>
-                            ))}
-                          </select>
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <span
-                            className={`inline-block rounded-full border px-2.5 py-0.5 text-xs font-semibold ${statusBadgeStyle(
-                              row.status === 'Pending' ? 'Unpaid' : row.status
-                            )}`}
-                          >
-                            {row.status}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <button
-                            type="button"
-                            disabled={savingSalaryId === String(row.staffUserId)}
-                            onClick={() => handleSaveSalaryRow(row)}
-                            className="rounded-md bg-blue-900 px-3 py-1 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
-                          >
-                            {savingSalaryId === String(row.staffUserId) ? '...' : 'Save'}
-                          </button>
-                        </td>
-                      </tr>
-                   );
-       }))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
+          type="month"
+          value={payPeriod}
+          onChange={(e) => setPayPeriod(e.target.value || currentMonthStr())}
+          className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs sm:text-sm"
+        />
+        <input
+          type="text"
+          value={salarySearch}
+          onChange={(e) => setSalarySearch(e.target.value)}
+          placeholder="Search teacher / staff..."
+          className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs sm:text-sm"
+        />
+      </div>
+    </div>
+
+    <div className="overflow-x-auto">
+      <table className="w-full text-left border-collapse text-xs sm:text-sm">
+        <thead>
+          <tr className="border-b bg-slate-50 text-xs uppercase text-slate-600">
+            <th className="py-2.5 px-3">Staff / Teacher</th>
+            <th className="py-2.5 px-3">Base (Rs.)</th>
+            <th className="py-2.5 px-3">Allowances</th>
+            <th className="py-2.5 px-3">Deductions</th>
+            <th className="py-2.5 px-3">Net Salary</th>
+            <th className="py-2.5 px-3">Paid (Rs.)</th>
+            <th className="py-2.5 px-3">Method</th>
+            <th className="py-2.5 px-3">Status</th>
+            <th className="py-2.5 px-3">Save</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y">
+          {loadingSalaries ? (
+            <tr>
+              <td colSpan="9" className="py-6 text-center text-slate-500">
+                Loading staff &amp; teacher salaries...
+              </td>
+            </tr>
+          ) : filteredSalaries.length === 0 ? (
+            <tr>
+              <td colSpan="9" className="py-6 text-center text-slate-500">
+                No teachers or staff found.
+              </td>
+            </tr>
+          ) : (
+            filteredSalaries.map((row, index) => {
+              const rowKey = String(
+                row.staffKey || row.staffProfileId || row.staffUserId || `${row.employeeId}-${index}`
+              );
+              return (
+                <tr key={rowKey} className="hover:bg-slate-50">
+                  <td className="py-2.5 px-3">
+                    <p className="font-semibold text-slate-800">
+                      {row.staffName}
+                      {row.hasPortalAccount === false && (
+                        <span className="ml-1 inline-block rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                          Non-Login
+                        </span>
+                      )}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {row.employeeId} •{' '}
+                      <span className="capitalize">{row.designation || row.staffRole}</span>
+                    </p>
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <input
+                      type="number"
+                      min="0"
+                      value={row.baseSalary}
+                      onChange={(e) =>
+                        updateSalaryRowField(rowKey, 'baseSalary', e.target.value)
+                      }
+                      className="w-24 rounded border border-slate-300 px-2 py-1 text-xs"
+                    />
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <input
+                      type="number"
+                      min="0"
+                      value={row.allowances}
+                      onChange={(e) =>
+                        updateSalaryRowField(rowKey, 'allowances', e.target.value)
+                      }
+                      className="w-20 rounded border border-slate-300 px-2 py-1 text-xs"
+                    />
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <input
+                      type="number"
+                      min="0"
+                      value={row.deductions}
+                      onChange={(e) =>
+                        updateSalaryRowField(rowKey, 'deductions', e.target.value)
+                      }
+                      className="w-20 rounded border border-slate-300 px-2 py-1 text-xs"
+                    />
+                  </td>
+                  <td className="py-2.5 px-3 font-bold text-slate-900">
+                    {formatRs(row.netSalary)}
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <input
+                      type="number"
+                      min="0"
+                      value={row.paidAmount}
+                      onChange={(e) =>
+                        updateSalaryRowField(rowKey, 'paidAmount', e.target.value)
+                      }
+                      className="w-24 rounded border border-slate-300 px-2 py-1 text-xs"
+                    />
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <select
+                      value={row.paymentMethod || 'Cash'}
+                      onChange={(e) =>
+                        updateSalaryRowField(rowKey, 'paymentMethod', e.target.value)
+                      }
+                      className="rounded border border-slate-300 px-2 py-1 text-xs"
+                    >
+                      {PAYMENT_METHODS.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <span
+                      className={`inline-block rounded-full border px-2.5 py-0.5 text-xs font-semibold ${statusBadgeStyle(
+                        row.status === 'Pending' ? 'Unpaid' : row.status
+                      )}`}
+                    >
+                      {row.status}
+                    </span>
+                  </td>
+                  <td className="py-2.5 px-3">
+                    <button
+                      type="button"
+                      disabled={savingSalaryId === rowKey}
+                      onClick={() => handleSaveSalaryRow(row)}
+                      className="rounded-md bg-blue-900 px-3 py-1 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
+                    >
+                      {savingSalaryId === rowKey ? '...' : 'Save'}
+                    </button>
+                  </td>
+                </tr>
+              );
+            })
+          )}
+        </tbody>
+      </table>
+    </div>
+  </div>
+)}
+
 
         {/* ================= COLLECT FEE PAYMENT MODAL ================= */}
         {payingChallan && (
