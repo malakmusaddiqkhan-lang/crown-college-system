@@ -9,6 +9,7 @@ import {
   Copy,
   CheckCircle2,
   Download,
+  FileSpreadsheet,
   CalendarCheck2,
 } from 'lucide-react';
 import PortalLayout from '../../components/layout/PortalLayout';
@@ -33,12 +34,16 @@ function escapeCsvCell(value) {
   return str;
 }
 
-function triggerCsvDownload(filename, rows) {
-  const csvContent = rows
-    .map((row) => row.map(escapeCsvCell).join(','))
-    .join('\r\n');
+function escapeHtmlCell(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
 
-  const blob = new Blob([`\uFEFF${csvContent}`], { type: 'text/csv;charset=utf-8;' });
+function triggerFileDownload(filename, content, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -52,7 +57,15 @@ function triggerCsvDownload(filename, rows) {
 function parseAttendanceDateParts(rawValue) {
   const raw = String(rawValue || '').trim();
   if (!raw) {
-    return { isoDate: 'N/A', displayDate: 'N/A', dayName: '—', sortKey: '' };
+    return {
+      isoDate: 'N/A',
+      displayDate: 'N/A',
+      dayName: '—',
+      monthKey: 'Unknown',
+      monthLabel: 'Unknown',
+      yearLabel: '—',
+      sortKey: '',
+    };
   }
 
   const ymdMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -77,10 +90,20 @@ function parseAttendanceDateParts(rawValue) {
   }
 
   if (!dateObj || Number.isNaN(dateObj.getTime())) {
-    return { isoDate: raw, displayDate: raw, dayName: '—', sortKey: raw };
+    return {
+      isoDate: raw,
+      displayDate: raw,
+      dayName: '—',
+      monthKey: 'Unknown',
+      monthLabel: 'Unknown',
+      yearLabel: '—',
+      sortKey: raw,
+    };
   }
 
   const isoDate = dateObj.toISOString().slice(0, 10);
+  const monthKey = isoDate.slice(0, 7); // YYYY-MM
+  const yearLabel = isoDate.slice(0, 4);
   const displayDate = new Intl.DateTimeFormat('en-GB', {
     day: '2-digit',
     month: 'short',
@@ -91,11 +114,19 @@ function parseAttendanceDateParts(rawValue) {
     weekday: 'short',
     timeZone: 'UTC',
   }).format(dateObj);
+  const monthLabel = new Intl.DateTimeFormat('en-US', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(dateObj);
 
   return {
     isoDate,
     displayDate,
     dayName,
+    monthKey,
+    monthLabel,
+    yearLabel,
     sortKey: isoDate,
   };
 }
@@ -445,6 +476,70 @@ const AdminPerformancePage = () => {
     return { total, present, absent, leave, percentage };
   }, [studentAttendance]);
 
+  const monthlyAttendanceBreakdown = useMemo(() => {
+    const map = new Map();
+
+    for (const rec of studentAttendance) {
+      const parts = parseAttendanceDateParts(getRecordRawDate(rec));
+      const key = parts.monthKey || 'Unknown';
+      if (!map.has(key)) {
+        map.set(key, {
+          monthKey: key,
+          monthLabel: parts.monthLabel || key,
+          yearLabel: parts.yearLabel || '—',
+          total: 0,
+          present: 0,
+          absent: 0,
+          leave: 0,
+        });
+      }
+      const bucket = map.get(key);
+      bucket.total += 1;
+      const st = String(rec.status || '').toLowerCase();
+      if (st === 'present') bucket.present += 1;
+      else if (st === 'absent') bucket.absent += 1;
+      else if (st === 'leave') bucket.leave += 1;
+    }
+
+    return Array.from(map.values())
+      .sort((a, b) => a.monthKey.localeCompare(b.monthKey))
+      .map((m) => ({
+        ...m,
+        percentage: m.total > 0 ? Number(((m.present / m.total) * 100).toFixed(1)) : 0,
+      }));
+  }, [studentAttendance]);
+
+  const yearlyAttendanceBreakdown = useMemo(() => {
+    const map = new Map();
+
+    for (const rec of studentAttendance) {
+      const parts = parseAttendanceDateParts(getRecordRawDate(rec));
+      const yr = parts.yearLabel && parts.yearLabel !== '—' ? parts.yearLabel : 'Unknown';
+      if (!map.has(yr)) {
+        map.set(yr, {
+          yearLabel: yr,
+          total: 0,
+          present: 0,
+          absent: 0,
+          leave: 0,
+        });
+      }
+      const bucket = map.get(yr);
+      bucket.total += 1;
+      const st = String(rec.status || '').toLowerCase();
+      if (st === 'present') bucket.present += 1;
+      else if (st === 'absent') bucket.absent += 1;
+      else if (st === 'leave') bucket.leave += 1;
+    }
+
+    return Array.from(map.values())
+      .sort((a, b) => a.yearLabel.localeCompare(b.yearLabel))
+      .map((y) => ({
+        ...y,
+        percentage: y.total > 0 ? Number(((y.present / y.total) * 100).toFixed(1)) : 0,
+      }));
+  }, [studentAttendance]);
+
   const attendanceShare = useMemo(() => {
     if (!selectedStudent) return null;
     const guardianName = selectedStudent.guardianName || selectedStudent.guardian?.name || 'Guardian';
@@ -459,16 +554,19 @@ const AdminPerformancePage = () => {
         return parts.isoDate !== 'N/A' ? `${parts.isoDate} (${parts.dayName})` : parts.displayDate;
       });
 
+    const monthlyLines = monthlyAttendanceBreakdown.map(
+      (m) => `• ${m.monthLabel}: ${m.present}/${m.total} Present (${m.percentage}%)`
+    );
+
     const messageLines = [
-      `*${COLLEGE_INFO.name || 'Crown College System'} — Complete Attendance Record*`,
+      `*${COLLEGE_INFO.name || 'Crown College System'} — Attendance Report (Monthly & Yearly)*`,
       `Dear ${guardianName},`,
       `Student: *${selectedStudent.fullName}* (Reg #: ${selectedStudent.regNumber || 'N/A'})`,
       selectedStudent.programOrClass
         ? `Class/Program: ${selectedStudent.programOrClass}`
         : '',
-      `Total Recorded Days: *${attendanceSummary.total}*`,
-      `Present: *${attendanceSummary.present}* | Absent: *${attendanceSummary.absent}* | Leave: *${attendanceSummary.leave}*`,
-      `Attendance Percentage: *${attendanceSummary.percentage}%*`,
+      `*Yearly / Overall Summary:* ${attendanceSummary.present}/${attendanceSummary.total} Present | Absent: ${attendanceSummary.absent} | Leave: ${attendanceSummary.leave} | *${attendanceSummary.percentage}%*`,
+      monthlyLines.length > 0 ? `*Monthly Breakdown:*\n${monthlyLines.join('\n')}` : '',
       absentDates.length > 0
         ? `Absent Dates: ${absentDates.slice(0, 10).join(', ')}${
             absentDates.length > 10 ? ` (+${absentDates.length - 10} more)` : ''
@@ -488,7 +586,231 @@ const AdminPerformancePage = () => {
       whatsappMessage,
       whatsappUrl,
     };
-  }, [selectedStudent, studentAttendance, attendanceSummary, remarks]);
+  }, [
+    selectedStudent,
+    studentAttendance,
+    attendanceSummary,
+    monthlyAttendanceBreakdown,
+    remarks,
+  ]);
+
+  function getSortedChronologicalAttendance() {
+    return [...studentAttendance].sort((a, b) => {
+      const keyA = parseAttendanceDateParts(getRecordRawDate(a)).sortKey;
+      const keyB = parseAttendanceDateParts(getRecordRawDate(b)).sortKey;
+      return keyA.localeCompare(keyB);
+    });
+  }
+
+  function handleDownloadStudentAttendanceExcel() {
+    if (!selectedStudent) {
+      setBanner({
+        type: 'error',
+        text: 'Please select a student first before downloading attendance Excel.',
+      });
+      return;
+    }
+    if (studentAttendance.length === 0) {
+      setBanner({
+        type: 'error',
+        text: `No attendance records found for ${selectedStudent.fullName}.`,
+      });
+      return;
+    }
+
+    const chronologicalRows = getSortedChronologicalAttendance();
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const safeName = String(selectedStudent.fullName || 'student')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
+
+    const monthlyRowsHtml = monthlyAttendanceBreakdown
+      .map(
+        (m) => `
+          <tr>
+            <td>${escapeHtmlCell(m.monthLabel)}</td>
+            <td style="text-align:center;">${m.total}</td>
+            <td style="text-align:center;color:#065f46;font-weight:600;">${m.present}</td>
+            <td style="text-align:center;color:#991b1b;font-weight:600;">${m.absent}</td>
+            <td style="text-align:center;color:#92400e;font-weight:600;">${m.leave}</td>
+            <td style="text-align:center;font-weight:700;">${m.percentage}%</td>
+          </tr>`
+      )
+      .join('');
+
+    const yearlyRowsHtml = yearlyAttendanceBreakdown
+      .map(
+        (y) => `
+          <tr>
+            <td>${escapeHtmlCell(y.yearLabel)}</td>
+            <td style="text-align:center;">${y.total}</td>
+            <td style="text-align:center;color:#065f46;font-weight:600;">${y.present}</td>
+            <td style="text-align:center;color:#991b1b;font-weight:600;">${y.absent}</td>
+            <td style="text-align:center;color:#92400e;font-weight:600;">${y.leave}</td>
+            <td style="text-align:center;font-weight:700;">${y.percentage}%</td>
+          </tr>`
+      )
+      .join('');
+
+    const dailyRowsHtml = chronologicalRows
+      .map((rec, index) => {
+        const dateParts = parseAttendanceDateParts(getRecordRawDate(rec));
+        const statusText = rec.status || '';
+        const statusColor =
+          String(statusText).toLowerCase() === 'present'
+            ? '#065f46'
+            : String(statusText).toLowerCase() === 'leave'
+            ? '#92400e'
+            : '#991b1b';
+
+        return `
+          <tr>
+            <td style="text-align:center;">${index + 1}</td>
+            <td style="text-align:center;">${escapeHtmlCell(dateParts.isoDate)}</td>
+            <td style="text-align:center;">${escapeHtmlCell(dateParts.displayDate)}</td>
+            <td style="text-align:center;">${escapeHtmlCell(dateParts.dayName)}</td>
+            <td>${escapeHtmlCell(dateParts.monthLabel)}</td>
+            <td style="text-align:center;color:${statusColor};font-weight:700;">${escapeHtmlCell(
+          statusText
+        )}</td>
+            <td>${escapeHtmlCell(rec.programOrClass || selectedStudent.programOrClass || '—')}</td>
+            <td>${escapeHtmlCell(rec.wing || selectedStudent.wing || '—')}</td>
+            <td>${escapeHtmlCell(rec.source || 'Portal')}</td>
+            <td>${escapeHtmlCell(rec.markedByName || '—')}</td>
+            <td>${escapeHtmlCell(rec.notes || rec.remarks || '—')}</td>
+          </tr>`;
+      })
+      .join('');
+
+    const excelHtml = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <style>
+    body { font-family: Calibri, Arial, sans-serif; color: #0f172a; margin: 20px; }
+    h1 { font-size: 18px; margin: 0 0 4px 0; color: #172554; }
+    .sub { font-size: 12px; color: #475569; margin-bottom: 14px; }
+    h2 { font-size: 14px; margin: 18px 0 6px 0; color: #1e3a8a; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; }
+    table { border-collapse: collapse; width: 100%; margin-bottom: 12px; font-size: 11px; }
+    th, td { border: 1px solid #cbd5e1; padding: 6px 8px; }
+    th { background-color: #172554; color: #ffffff; font-weight: 700; text-align: left; }
+    .info-table td.lbl { background-color: #f1f5f9; font-weight: 700; width: 16%; }
+    .info-table td.val { width: 34%; }
+    .total-row td { background-color: #f8fafc; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>${escapeHtmlCell(COLLEGE_INFO.name || 'Crown College of Sciences')}</h1>
+  <div class="sub">Student Attendance Report (Yearly &amp; Monthly Breakdown) &bull; Exported on ${escapeHtmlCell(
+    todayIso
+  )}</div>
+
+  <table class="info-table">
+    <tr>
+      <td class="lbl">Student Name</td>
+      <td class="val">${escapeHtmlCell(selectedStudent.fullName || '')}</td>
+      <td class="lbl">Reg Number</td>
+      <td class="val">${escapeHtmlCell(selectedStudent.regNumber || 'N/A')}</td>
+    </tr>
+    <tr>
+      <td class="lbl">Wing</td>
+      <td class="val">${escapeHtmlCell(selectedStudent.wing || 'N/A')}</td>
+      <td class="lbl">Class / Program</td>
+      <td class="val">${escapeHtmlCell(selectedStudent.programOrClass || 'N/A')}</td>
+    </tr>
+    <tr>
+      <td class="lbl">Section / Batch</td>
+      <td class="val">${escapeHtmlCell(
+        `${selectedStudent.section || '—'} / ${selectedStudent.sessionBatch || '—'}`
+      )}</td>
+      <td class="lbl">Guardian</td>
+      <td class="val">${escapeHtmlCell(
+        `${selectedStudent.guardianName || '—'} (${selectedStudent.guardianPhone || 'No Phone'})`
+      )}</td>
+    </tr>
+  </table>
+
+  <h2>Yearly Attendance Summary</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Year</th>
+        <th style="text-align:center;">Total Days</th>
+        <th style="text-align:center;">Present</th>
+        <th style="text-align:center;">Absent</th>
+        <th style="text-align:center;">Leave</th>
+        <th style="text-align:center;">Attendance %</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${yearlyRowsHtml}
+      <tr class="total-row">
+        <td>Overall Total</td>
+        <td style="text-align:center;">${attendanceSummary.total}</td>
+        <td style="text-align:center;">${attendanceSummary.present}</td>
+        <td style="text-align:center;">${attendanceSummary.absent}</td>
+        <td style="text-align:center;">${attendanceSummary.leave}</td>
+        <td style="text-align:center;">${attendanceSummary.percentage}%</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Monthly Attendance Breakdown</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Month</th>
+        <th style="text-align:center;">Total Days</th>
+        <th style="text-align:center;">Present</th>
+        <th style="text-align:center;">Absent</th>
+        <th style="text-align:center;">Leave</th>
+        <th style="text-align:center;">Attendance %</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${monthlyRowsHtml}
+      <tr class="total-row">
+        <td>All Months Total</td>
+        <td style="text-align:center;">${attendanceSummary.total}</td>
+        <td style="text-align:center;">${attendanceSummary.present}</td>
+        <td style="text-align:center;">${attendanceSummary.absent}</td>
+        <td style="text-align:center;">${attendanceSummary.leave}</td>
+        <td style="text-align:center;">${attendanceSummary.percentage}%</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>Daily Attendance Log (${chronologicalRows.length} Records)</h2>
+  <table>
+    <thead>
+      <tr>
+        <th style="text-align:center;">S.No</th>
+        <th style="text-align:center;">Date (YYYY-MM-DD)</th>
+        <th style="text-align:center;">Formatted Date</th>
+        <th style="text-align:center;">Day</th>
+        <th>Month</th>
+        <th style="text-align:center;">Status</th>
+        <th>Class / Program</th>
+        <th>Wing</th>
+        <th>Source</th>
+        <th>Marked By</th>
+        <th>Remarks</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${dailyRowsHtml}
+    </tbody>
+  </table>
+</body>
+</html>`;
+
+    triggerFileDownload(
+      `attendance-${safeName || 'student'}-${todayIso}.xls`,
+      `\uFEFF${excelHtml}`,
+      'application/vnd.ms-excel;charset=utf-8;'
+    );
+  }
 
   function handleDownloadStudentAttendanceCsv() {
     if (!selectedStudent) {
@@ -506,90 +828,86 @@ const AdminPerformancePage = () => {
       return;
     }
 
-    const chronologicalRows = [...studentAttendance].sort((a, b) => {
-      const keyA = parseAttendanceDateParts(getRecordRawDate(a)).sortKey;
-      const keyB = parseAttendanceDateParts(getRecordRawDate(b)).sortKey;
-      return keyA.localeCompare(keyB);
-    });
-
+    const chronologicalRows = getSortedChronologicalAttendance();
     const todayIso = new Date().toISOString().slice(0, 10);
 
-    const metaRows = [
+    const rows = [
       [COLLEGE_INFO.name || 'Crown College of Sciences', 'Student Attendance Report'],
       [
         'Student Name',
         selectedStudent.fullName || '',
         'Reg Number',
         selectedStudent.regNumber || 'N/A',
-      ],
-      [
-        'Wing / Class',
-        `${selectedStudent.wing || ''} ${selectedStudent.programOrClass || ''}`.trim() || 'N/A',
+        'Class / Program',
+        selectedStudent.programOrClass || 'N/A',
         'Exported On',
         todayIso,
       ],
+      [],
+      ['YEARLY ATTENDANCE SUMMARY'],
+      ['Year', 'Total Days', 'Present', 'Absent', 'Leave', 'Attendance %'],
+      ...yearlyAttendanceBreakdown.map((y) => [
+        y.yearLabel,
+        y.total,
+        y.present,
+        y.absent,
+        y.leave,
+        `${y.percentage}%`,
+      ]),
       [
-        'Total Days',
+        'Overall Total',
         attendanceSummary.total,
-        'Present',
         attendanceSummary.present,
-        'Absent',
         attendanceSummary.absent,
-        'Leave',
         attendanceSummary.leave,
-        'Attendance %',
         `${attendanceSummary.percentage}%`,
       ],
       [],
-    ];
-
-    const headers = [
-      'S.No',
-      'Date (YYYY-MM-DD)',
-      'Formatted Date',
-      'Day',
-      'Reg Number',
-      'Student Name',
-      'Wing',
-      'Class / Program',
-      'Section',
-      'Session / Batch',
-      'Status',
-      'Source',
-      'Marked By',
-      'Remarks',
-    ];
-
-    const dataRows = chronologicalRows.map((rec, index) => {
-      const dateParts = parseAttendanceDateParts(getRecordRawDate(rec));
-      return [
-        index + 1,
-        dateParts.isoDate,
-        dateParts.displayDate,
-        dateParts.dayName,
-        rec.identifierCode || rec.regNumber || selectedStudent.regNumber || '',
-        selectedStudent.fullName || rec.fullName || '',
-        rec.wing || selectedStudent.wing || '',
-        rec.programOrClass || selectedStudent.programOrClass || '',
-        rec.section || selectedStudent.section || '',
-        rec.sessionBatch || selectedStudent.sessionBatch || '',
-        rec.status || '',
-        rec.source || 'Portal',
-        rec.markedByName || '',
-        rec.notes || rec.remarks || '',
-      ];
-    });
-
-    const summaryFooter = [
+      ['MONTHLY ATTENDANCE BREAKDOWN'],
+      ['Month', 'Total Days', 'Present', 'Absent', 'Leave', 'Attendance %'],
+      ...monthlyAttendanceBreakdown.map((m) => [
+        m.monthLabel,
+        m.total,
+        m.present,
+        m.absent,
+        m.leave,
+        `${m.percentage}%`,
+      ]),
       [],
+      ['DAILY ATTENDANCE LOG'],
       [
-        'SUMMARY',
-        `Total Days: ${attendanceSummary.total}`,
-        `Present: ${attendanceSummary.present}`,
-        `Absent: ${attendanceSummary.absent}`,
-        `Leave: ${attendanceSummary.leave}`,
-        `Attendance: ${attendanceSummary.percentage}%`,
+        'S.No',
+        'Date (YYYY-MM-DD)',
+        'Formatted Date',
+        'Day',
+        'Month',
+        'Reg Number',
+        'Student Name',
+        'Status',
+        'Class / Program',
+        'Wing',
+        'Source',
+        'Marked By',
+        'Remarks',
       ],
+      ...chronologicalRows.map((rec, index) => {
+        const dateParts = parseAttendanceDateParts(getRecordRawDate(rec));
+        return [
+          index + 1,
+          dateParts.isoDate,
+          dateParts.displayDate,
+          dateParts.dayName,
+          dateParts.monthLabel,
+          rec.identifierCode || rec.regNumber || selectedStudent.regNumber || '',
+          selectedStudent.fullName || rec.fullName || '',
+          rec.status || '',
+          rec.programOrClass || selectedStudent.programOrClass || '',
+          rec.wing || selectedStudent.wing || '',
+          rec.source || 'Portal',
+          rec.markedByName || '',
+          rec.notes || rec.remarks || '',
+        ];
+      }),
     ];
 
     const safeName = String(selectedStudent.fullName || 'student')
@@ -597,12 +915,15 @@ const AdminPerformancePage = () => {
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-|-$/g, '');
 
-    triggerCsvDownload(`attendance-${safeName || 'student'}-${todayIso}.csv`, [
-      ...metaRows,
-      headers,
-      ...dataRows,
-      ...summaryFooter,
-    ]);
+    const csvContent = rows
+      .map((row) => row.map(escapeCsvCell).join(','))
+      .join('\r\n');
+
+    triggerFileDownload(
+      `attendance-${safeName || 'student'}-${todayIso}.csv`,
+      `\uFEFF${csvContent}`,
+      'text/csv;charset=utf-8;'
+    );
   }
 
   function handleSendAttendanceToGuardian(e) {
@@ -747,27 +1068,38 @@ const AdminPerformancePage = () => {
               <div>
                 <h2 className="text-sm sm:text-base font-bold text-slate-900">
                   {isAttendanceMode
-                    ? 'Student Complete Attendance Record (Download & Guardian WhatsApp)'
+                    ? 'Student Complete Attendance Record (Excel Download & Guardian WhatsApp)'
                     : 'Record Student Performance (Homework, Assignment, Test)'}
                 </h2>
                 <p className="text-xs text-slate-500">
                   {isAttendanceMode
-                    ? "View the selected student's full attendance record, download CSV, or send summary to guardian's WhatsApp."
+                    ? "View the selected student's monthly & yearly attendance, download Excel, or send summary to guardian's WhatsApp."
                     : "Saved entries appear here and are sent to the guardian's WhatsApp."}
                 </p>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {isAttendanceMode && (
-                <button
-                  type="button"
-                  onClick={handleDownloadStudentAttendanceCsv}
-                  disabled={!selectedStudent || studentAttendance.length === 0}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-950 hover:bg-blue-900 text-white text-xs font-semibold disabled:opacity-50"
-                >
-                  <Download size={14} />
-                  <span>Download Attendance CSV ({studentAttendance.length})</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={handleDownloadStudentAttendanceExcel}
+                    disabled={!selectedStudent || studentAttendance.length === 0}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold disabled:opacity-50"
+                  >
+                    <FileSpreadsheet size={14} />
+                    <span>Download Excel ({studentAttendance.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadStudentAttendanceCsv}
+                    disabled={!selectedStudent || studentAttendance.length === 0}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-950 hover:bg-blue-900 text-white text-xs font-semibold disabled:opacity-50"
+                  >
+                    <Download size={14} />
+                    <span>CSV</span>
+                  </button>
+                </>
               )}
               <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 cursor-pointer mr-1">
                 <input
@@ -1012,6 +1344,55 @@ const AdminPerformancePage = () => {
                 </div>
               </div>
 
+              {monthlyAttendanceBreakdown.length > 0 && (
+                <div className="border border-slate-200 rounded-xl p-4 space-y-2.5 bg-slate-50/50">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4 className="text-xs sm:text-sm font-bold text-slate-900">
+                      Monthly Attendance Summary
+                    </h4>
+                    <span className="text-[11px] text-slate-500">
+                      Included in Excel &amp; CSV export
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs bg-white rounded-lg overflow-hidden">
+                      <thead>
+                        <tr className="bg-slate-100 border-b text-slate-700">
+                          <th className="py-2 px-2.5">Month</th>
+                          <th className="py-2 px-2.5 text-center">Total Days</th>
+                          <th className="py-2 px-2.5 text-center">Present</th>
+                          <th className="py-2 px-2.5 text-center">Absent</th>
+                          <th className="py-2 px-2.5 text-center">Leave</th>
+                          <th className="py-2 px-2.5 text-center">Monthly %</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y">
+                        {monthlyAttendanceBreakdown.map((m) => (
+                          <tr key={m.monthKey}>
+                            <td className="py-2 px-2.5 font-semibold text-slate-900">
+                              {m.monthLabel}
+                            </td>
+                            <td className="py-2 px-2.5 text-center font-medium">{m.total}</td>
+                            <td className="py-2 px-2.5 text-center font-semibold text-emerald-700">
+                              {m.present}
+                            </td>
+                            <td className="py-2 px-2.5 text-center font-semibold text-rose-700">
+                              {m.absent}
+                            </td>
+                            <td className="py-2 px-2.5 text-center font-semibold text-amber-700">
+                              {m.leave}
+                            </td>
+                            <td className="py-2 px-2.5 text-center font-bold text-blue-950">
+                              {m.percentage}%
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end text-xs">
                 <div className="sm:col-span-2">
                   <label className="block font-semibold text-slate-700 mb-1">
@@ -1043,15 +1424,26 @@ const AdminPerformancePage = () => {
                     Complete Attendance Record — {selectedStudent?.fullName || 'Student'} (
                     {studentAttendance.length})
                   </h3>
-                  <button
-                    type="button"
-                    onClick={handleDownloadStudentAttendanceCsv}
-                    disabled={!selectedStudent || studentAttendance.length === 0}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 disabled:opacity-50"
-                  >
-                    <Download size={13} />
-                    <span>Download CSV</span>
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleDownloadStudentAttendanceExcel}
+                      disabled={!selectedStudent || studentAttendance.length === 0}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+                    >
+                      <FileSpreadsheet size={13} />
+                      <span>Download Excel</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadStudentAttendanceCsv}
+                      disabled={!selectedStudent || studentAttendance.length === 0}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-800 disabled:opacity-50"
+                    >
+                      <Download size={13} />
+                      <span>Download CSV</span>
+                    </button>
+                  </div>
                 </div>
 
                 {loadingAttendance ? (
