@@ -49,8 +49,14 @@ function matchesAssignedClass(studentProgramOrClass, assignedClassName) {
   if (studentNorm === assignedNorm) return true;
 
   // Match as a whole phrase/segment (e.g., after " / " or at start/word boundary)
-  const flexibleAssigned = escapeRegExp(assignedNorm).replace(/(\d+)(?:st|nd|rd|th)?/gi, '$1(?:st|nd|rd|th)?');
-  const segmentRegex = new RegExp(`(?:^|[\\/\\-,|]\\s*|\\b)${flexibleAssigned}(?:$|[\\/\\-,|]|\\b)`, 'i');
+  const flexibleAssigned = escapeRegExp(assignedNorm).replace(
+    /(\d+)(?:st|nd|rd|th)?/gi,
+    '$1(?:st|nd|rd|th)?'
+  );
+  const segmentRegex = new RegExp(
+    `(?:^|[\\/\\-,|]\\s*|\\b)${flexibleAssigned}(?:$|[\\/\\-,|]|\\b)`,
+    'i'
+  );
   return segmentRegex.test(studentNorm);
 }
 
@@ -223,12 +229,15 @@ router.post('/manual', protect, authorizeRoles('admin'), async (req, res) => {
 // @access  Private/Admin
 router.get('/', protect, authorizeRoles('admin'), async (req, res) => {
   try {
-    const { date, role, programOrClass, status, search } = req.query;
+    const { date, month, role, programOrClass, status, search } = req.query;
     const query = {};
 
     if (date && /^\d{4}-\d{2}-\d{2}$/.test(String(date).trim())) {
       query.attendanceDate = String(date).trim();
+    } else if (month && /^\d{4}-\d{2}$/.test(String(month).trim())) {
+      query.attendanceDate = new RegExp(`^${escapeRegExp(String(month).trim())}-`);
     }
+
     if (role && ['student', 'teacher', 'accountant'].includes(String(role))) {
       query.role = String(role);
     }
@@ -310,7 +319,10 @@ router.get('/teacher/class-students', protect, authorizeRoles('teacher'), async 
       'fullName username isActive'
     );
     const studentProfiles = allStudentProfiles.filter(
-      (sp) => sp.user && sp.user.isActive !== false && matchesAssignedClass(sp.programOrClass, selectedClass)
+      (sp) =>
+        sp.user &&
+        sp.user.isActive !== false &&
+        matchesAssignedClass(sp.programOrClass, selectedClass)
     );
 
     const studentUserIds = studentProfiles.map((sp) => sp.user._id);
@@ -368,7 +380,9 @@ router.post('/teacher/class-submit', protect, authorizeRoles('teacher'), async (
     if (
       className &&
       assignedClasses.length > 0 &&
-      !assignedClasses.some((cls) => matchesAssignedClass(cls, className) || matchesAssignedClass(className, cls))
+      !assignedClasses.some(
+        (cls) => matchesAssignedClass(cls, className) || matchesAssignedClass(className, cls)
+      )
     ) {
       return res.status(403).json({ message: 'You are not assigned to this class.' });
     }

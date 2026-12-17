@@ -10,6 +10,40 @@ function todayStr() {
   ).padStart(2, '0')}`;
 }
 
+function monthFromDateStr(dateVal) {
+  const match = String(dateVal || '').match(/^(\d{4}-\d{2})/);
+  return match ? match[1] : todayStr().slice(0, 7);
+}
+
+function getMonthDates(monthStr) {
+  const match = String(monthStr || '').match(/^(\d{4})-(\d{2})$/);
+  if (!match) return [];
+  const year = Number(match[1]);
+  const monthIndex = Number(match[2]) - 1;
+  const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+  const list = [];
+  for (let day = 1; day <= daysInMonth; day += 1) {
+    const dayStr = String(day).padStart(2, '0');
+    list.push({
+      isoDate: `${match[1]}-${match[2]}-${dayStr}`,
+      dayNum: dayStr,
+    });
+  }
+  return list;
+}
+
+
+function formatMonthTitle(monthStr) {
+  const match = String(monthStr || '').match(/^(\d{4})-(\d{2})$/);
+  if (!match) return monthStr || 'Selected Month';
+  const dt = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, 15));
+  return new Intl.DateTimeFormat('en-US', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(dt);
+}
+
 function formatWhatsAppPhone(rawPhone) {
   const digits = String(rawPhone || '').replace(/\D/g, '');
   if (!digits) return '';
@@ -83,123 +117,168 @@ function triggerCsvDownload(filename, headers, rows) {
   triggerFileDownload(filename, `\uFEFF${csvContent}`, 'text/csv;charset=utf-8;');
 }
 
-function parseDateParts(rawValue) {
+function normalizeIsoDate(rawValue) {
   const raw = String(rawValue || '').trim();
-  if (!raw) {
-    return {
-      isoDate: 'N/A',
-      displayDate: 'N/A',
-      dayName: '—',
-      monthKey: 'Unknown',
-      monthLabel: 'Unknown',
-      yearLabel: '—',
-    };
+  if (!raw) return '';
+  const ymd = raw.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (ymd) return ymd[1];
+  const dmy = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (dmy) {
+    return `${dmy[3]}-${String(dmy[2]).padStart(2, '0')}-${String(dmy[1]).padStart(2, '0')}`;
   }
-
-  const ymdMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  const dmyMatch = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
-  let dateObj = null;
-
-  if (ymdMatch) {
-    dateObj = new Date(
-      Date.UTC(Number(ymdMatch[1]), Number(ymdMatch[2]) - 1, Number(ymdMatch[3]), 12, 0, 0)
-    );
-  } else if (dmyMatch) {
-    dateObj = new Date(
-      Date.UTC(Number(dmyMatch[3]), Number(dmyMatch[2]) - 1, Number(dmyMatch[1]), 12, 0, 0)
-    );
-  } else {
-    const parsed = new Date(raw);
-    if (!Number.isNaN(parsed.getTime())) {
-      dateObj = parsed;
-    }
+  const parsed = new Date(raw);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString().slice(0, 10);
   }
-
-  if (!dateObj || Number.isNaN(dateObj.getTime())) {
-    return {
-      isoDate: raw,
-      displayDate: raw,
-      dayName: '—',
-      monthKey: 'Unknown',
-      monthLabel: 'Unknown',
-      yearLabel: '—',
-    };
-  }
-
-  const isoDate = dateObj.toISOString().slice(0, 10);
-  const monthKey = isoDate.slice(0, 7);
-  const yearLabel = isoDate.slice(0, 4);
-  const displayDate = new Intl.DateTimeFormat('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-    timeZone: 'UTC',
-  }).format(dateObj);
-  const dayName = new Intl.DateTimeFormat('en-US', {
-    weekday: 'short',
-    timeZone: 'UTC',
-  }).format(dateObj);
-  const monthLabel = new Intl.DateTimeFormat('en-US', {
-    month: 'long',
-    year: 'numeric',
-    timeZone: 'UTC',
-  }).format(dateObj);
-
-  return {
-    isoDate,
-    displayDate,
-    dayName,
-    monthKey,
-    monthLabel,
-    yearLabel,
-  };
+  return raw;
 }
 
-function summarizeRows(rows) {
-  const total = rows.length;
-  const present = rows.filter((r) => String(r.status || '').toLowerCase() === 'present').length;
-  const absent = rows.filter((r) => String(r.status || '').toLowerCase() === 'absent').length;
-  const leave = rows.filter((r) => String(r.status || '').toLowerCase() === 'leave').length;
-  const percentage = total > 0 ? Number(((present / total) * 100).toFixed(1)) : 0;
-  return { total, present, absent, leave, percentage };
+function statusCode(rawStatus) {
+  const s = String(rawStatus || '').trim().toLowerCase();
+  if (s === 'present' || s === 'p') return 'P';
+  if (s === 'absent' || s === 'a') return 'A';
+  if (s === 'leave' || s === 'l') return 'L';
+  return '';
+}
+
+function simplifyClassForCompare(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/part[-\s]*ii(?![a-z])/gi, 'part2')
+    .replace(/part[-\s]*i(?![a-z])/gi, 'part1')
+    .replace(/(\d+)(st|nd|rd|th)/gi, '$1')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function classesMatch(a, b) {
+  const sa = simplifyClassForCompare(a);
+  const sb = simplifyClassForCompare(b);
+  if (!sa || !sb) return false;
+  return sa === sb || sa.includes(sb) || sb.includes(sa);
+}
+
+function getStudentClassName(item) {
+  return String(
+    item?.programOrClass ||
+      item?.className ||
+      item?.course ||
+      item?.program ||
+      item?.studentProfile?.programOrClass ||
+      item?.profile?.programOrClass ||
+      item?.wing ||
+      ''
+  ).trim();
+}
+
+function extractIdString(val) {
+  if (!val) return '';
+  if (typeof val === 'string' || typeof val === 'number') return String(val).trim();
+  if (typeof val === 'object') {
+    return String(val._id || val.id || val.$oid || '').trim();
+  }
+  return '';
+}
+
+function getStudentIdentifier(item) {
+  const uObj = typeof item?.user === 'object' && item.user !== null ? item.user : null;
+  const uIdObj = typeof item?.userId === 'object' && item.userId !== null ? item.userId : null;
+
+  return String(
+    item?.officeUse?.regNumber ||
+      item?.studentProfile?.officeUse?.regNumber ||
+      item?.regNumber ||
+      item?.registrationNumber ||
+      item?.rollNumber ||
+      item?.identifierCode ||
+      item?.code ||
+      uObj?.username ||
+      uIdObj?.username ||
+      item?.username ||
+      ''
+  ).trim();
+}
+
+function getAllStudentUserIds(item) {
+  const ids = [
+    extractIdString(item?.user),
+    extractIdString(item?.userId),
+    extractIdString(item?.studentId),
+    extractIdString(item?.profileId),
+    extractIdString(item?.studentProfile?.user),
+    extractIdString(item?.studentProfile?._id),
+    extractIdString(item?._id),
+  ].filter(Boolean);
+
+  return Array.from(new Set(ids));
+}
+
+function normalizePersonName(val) {
+  return String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
 }
 
 export default function AdminAttendancePanel({ students = [], staff = [] }) {
   const [selectedDate, setSelectedDate] = useState(todayStr());
+  const [exportClass, setExportClass] = useState('');
+  const [exportMonth, setExportMonth] = useState(monthFromDateStr(todayStr()));
+  const [exportingExcel, setExportingExcel] = useState(false);
+
   const [barcodeInput, setBarcodeInput] = useState('');
   const [scanNotes, setScanNotes] = useState('');
   const [feedback, setFeedback] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // Manual entry state (supports students, teachers, accountants)
   const [manualRoleFilter, setManualRoleFilter] = useState('all');
   const [manualSearch, setManualSearch] = useState('');
   const [manualUserId, setManualUserId] = useState('');
   const [manualStatus, setManualStatus] = useState('Present');
   const [manualNotes, setManualNotes] = useState('');
 
-  // Records & filters
   const [records, setRecords] = useState([]);
   const [loadingRecords, setLoadingRecords] = useState(false);
   const [filterRole, setFilterRole] = useState('');
   const [filterStatus, setFilterStatus] = useState('');
   const [filterSearch, setFilterSearch] = useState('');
 
-  // Barcode ID card modal
   const [cardPerson, setCardPerson] = useState(null);
   const scanInputRef = useRef(null);
 
-  // Lookup maps for student guardian info & staff details
+  useEffect(() => {
+    const nextMonth = monthFromDateStr(selectedDate);
+    if (nextMonth) {
+      setExportMonth(nextMonth);
+    }
+  }, [selectedDate]);
+
+  const availableClasses = useMemo(() => {
+    const set = new Set();
+    for (const s of students) {
+      const cls = getStudentClassName(s);
+      if (cls) set.add(cls);
+    }
+    for (const r of records) {
+      if (String(r.role || '').toLowerCase() === 'student') {
+        const cls = getStudentClassName(r);
+        if (cls) set.add(cls);
+      }
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [students, records]);
+
+  useEffect(() => {
+    if (availableClasses.length > 0 && !exportClass) {
+      setExportClass(availableClasses[0]);
+    }
+  }, [availableClasses, exportClass]);
+
   const studentLookupByUserId = useMemo(() => {
     const map = new Map();
     students.forEach((s) => {
-      const uObj = typeof s.user === 'object' && s.user !== null ? s.user : null;
-      const uIdObj = typeof s.userId === 'object' && s.userId !== null ? s.userId : null;
-      const resolvedUserId = String(uObj?._id || uIdObj?._id || s.user || s.userId || s._id || '');
-      if (resolvedUserId) {
-        map.set(resolvedUserId, s);
-      }
-      const regCode = String(s.officeUse?.regNumber || s.regNumber || '').trim();
+      const ids = getAllStudentUserIds(s);
+      ids.forEach((id) => map.set(id, s));
+      const regCode = getStudentIdentifier(s).toLowerCase();
       if (regCode) {
         map.set(`code:${regCode}`, s);
       }
@@ -207,21 +286,17 @@ export default function AdminAttendancePanel({ students = [], staff = [] }) {
     return map;
   }, [students]);
 
-  // Combine students & staff into selectable list for manual attendance & ID cards
   const selectablePeople = useMemo(() => {
     const mappedStudents = students.map((s) => {
       const uObj = typeof s.user === 'object' && s.user !== null ? s.user : null;
       const uIdObj = typeof s.userId === 'object' && s.userId !== null ? s.userId : null;
-      const resolvedUserId = uObj?._id || uIdObj?._id || s.user || s.userId || s._id;
+      const resolvedUserId =
+        extractIdString(s.user) ||
+        extractIdString(s.userId) ||
+        extractIdString(s._id);
       const resolvedName =
         s.studentName || uObj?.fullName || uIdObj?.fullName || s.fullName || 'Student';
-      const resolvedCode =
-        s.officeUse?.regNumber ||
-        s.regNumber ||
-        uObj?.username ||
-        uIdObj?.username ||
-        s.username ||
-        '';
+      const resolvedCode = getStudentIdentifier(s);
       const classLabel = [s.programOrClass, s.section ? `(${s.section})` : '']
         .filter(Boolean)
         .join(' ');
@@ -242,7 +317,10 @@ export default function AdminAttendancePanel({ students = [], staff = [] }) {
     const mappedStaff = staff.map((st) => {
       const uObj = typeof st.user === 'object' && st.user !== null ? st.user : null;
       const uIdObj = typeof st.userId === 'object' && st.userId !== null ? st.userId : null;
-      const resolvedUserId = uObj?._id || uIdObj?._id || st.user || st.userId || st._id;
+      const resolvedUserId =
+        extractIdString(st.user) ||
+        extractIdString(st.userId) ||
+        extractIdString(st._id);
       const resolvedName = uObj?.fullName || uIdObj?.fullName || st.fullName || 'Staff';
       const rawRole = uObj?.role || uIdObj?.role || st.staffRole || st.role;
       const resolvedCode =
@@ -310,13 +388,17 @@ export default function AdminAttendancePanel({ students = [], staff = [] }) {
   }, [selectedDate, filterRole, filterStatus]);
 
   function resolveStudentProfile(rec) {
-    const recUserId =
-      typeof rec.userId === 'object' && rec.userId !== null ? rec.userId._id : rec.userId;
-    return (
-      studentLookupByUserId.get(String(recUserId || '')) ||
-      studentLookupByUserId.get(`code:${String(rec.identifierCode || '').trim()}`) ||
-      null
-    );
+    const recIds = getAllStudentUserIds(rec);
+    for (const id of recIds) {
+      if (studentLookupByUserId.has(id)) {
+        return studentLookupByUserId.get(id);
+      }
+    }
+    const codeKey = getStudentIdentifier(rec).toLowerCase();
+    if (codeKey && studentLookupByUserId.has(`code:${codeKey}`)) {
+      return studentLookupByUserId.get(`code:${codeKey}`);
+    }
+    return null;
   }
 
   async function handleBarcodeSubmit(e) {
@@ -333,7 +415,7 @@ export default function AdminAttendancePanel({ students = [], staff = [] }) {
         notes: scanNotes,
       });
 
-      const matchedStudent = studentLookupByUserId.get(`code:${code}`);
+      const matchedStudent = studentLookupByUserId.get(`code:${code.toLowerCase()}`);
       const waUrl = matchedStudent
         ? buildGuardianWhatsAppUrl({
             guardianPhone: matchedStudent.guardian?.contactNumber,
@@ -421,307 +503,314 @@ export default function AdminAttendancePanel({ students = [], staff = [] }) {
     }
   }
 
-  function handleDownloadStudentExcel() {
-    const studentRows = records.filter((r) => r.role === 'student');
-    if (studentRows.length === 0) {
+   async function handleDownloadStudentExcel() {
+    const targetMonth = /^\d{4}-\d{2}$/.test(String(exportMonth || '').trim())
+      ? String(exportMonth).trim()
+      : monthFromDateStr(selectedDate);
+    const targetClass = String(exportClass || '').trim();
+
+    if (!targetClass) {
       setFeedback({
         type: 'error',
-        text: 'No student attendance records to download for this view.',
+        text: 'Please select a specific class / program before downloading the monthly attendance Excel sheet.',
       });
       return;
     }
 
-    const overall = summarizeRows(studentRows);
-    const todayIso = todayStr();
-    const dateScopeLabel = selectedDate || 'All Dates';
 
-    // Yearly summary
-    const yearMap = new Map();
-    // Monthly summary
-    const monthMap = new Map();
-    // Class / Wing summary
-    const classMap = new Map();
+    setExportingExcel(true);
+    setFeedback(null);
 
-    for (const rec of studentRows) {
-      const profile = resolveStudentProfile(rec);
-      const rawDt = rec.attendanceDate || selectedDate || '';
-      const dtParts = parseDateParts(rawDt);
-      const st = String(rec.status || '').toLowerCase();
+    try {
+      const monthParams = new URLSearchParams({
+        month: targetMonth,
+        role: 'student',
+      });
+      const res = await axiosClient.get(`/attendance?${monthParams.toString()}`);
+      const allMonthRecords = (res.data?.records || []).filter(
+        (r) => String(r.role || '').toLowerCase() === 'student'
+      );
 
-      const yr = dtParts.yearLabel && dtParts.yearLabel !== '—' ? dtParts.yearLabel : 'Unknown';
-      if (!yearMap.has(yr)) {
-        yearMap.set(yr, { yearLabel: yr, total: 0, present: 0, absent: 0, leave: 0 });
-      }
-      const yBucket = yearMap.get(yr);
-      yBucket.total += 1;
-      if (st === 'present') yBucket.present += 1;
-      else if (st === 'absent') yBucket.absent += 1;
-      else if (st === 'leave') yBucket.leave += 1;
+      const monthStudentRecords = allMonthRecords.filter(
+        (r) => normalizeIsoDate(r.attendanceDate).slice(0, 7) === targetMonth
+      );
 
-      const mKey = dtParts.monthKey || 'Unknown';
-      if (!monthMap.has(mKey)) {
-        monthMap.set(mKey, {
-          monthKey: mKey,
-          monthLabel: dtParts.monthLabel || mKey,
-          total: 0,
-          present: 0,
-          absent: 0,
-          leave: 0,
-        });
-      }
-      const mBucket = monthMap.get(mKey);
-      mBucket.total += 1;
-      if (st === 'present') mBucket.present += 1;
-      else if (st === 'absent') mBucket.absent += 1;
-      else if (st === 'leave') mBucket.leave += 1;
-
-      const clsLabel =
-        rec.programOrClass ||
-        profile?.programOrClass ||
-        rec.wing ||
-        profile?.wing ||
-        'Unassigned';
-      if (!classMap.has(clsLabel)) {
-        classMap.set(clsLabel, {
-          classLabel: clsLabel,
-          total: 0,
-          present: 0,
-          absent: 0,
-          leave: 0,
-        });
-      }
-      const cBucket = classMap.get(clsLabel);
-      cBucket.total += 1;
-      if (st === 'present') cBucket.present += 1;
-      else if (st === 'absent') cBucket.absent += 1;
-      else if (st === 'leave') cBucket.leave += 1;
-    }
-
-    const yearlyRowsHtml = Array.from(yearMap.values())
-      .sort((a, b) => a.yearLabel.localeCompare(b.yearLabel))
-      .map((y) => {
-        const pct = y.total > 0 ? ((y.present / y.total) * 100).toFixed(1) : '0.0';
-        return `
-          <tr>
-            <td>${escapeHtmlCell(y.yearLabel)}</td>
-            <td style="text-align:center;">${y.total}</td>
-            <td style="text-align:center;color:#065f46;font-weight:700;">${y.present}</td>
-            <td style="text-align:center;color:#991b1b;font-weight:700;">${y.absent}</td>
-            <td style="text-align:center;color:#92400e;font-weight:700;">${y.leave}</td>
-            <td style="text-align:center;font-weight:700;">${pct}%</td>
-          </tr>`;
-      })
-      .join('');
-
-    const monthlyRowsHtml = Array.from(monthMap.values())
-      .sort((a, b) => a.monthKey.localeCompare(b.monthKey))
-      .map((m) => {
-        const pct = m.total > 0 ? ((m.present / m.total) * 100).toFixed(1) : '0.0';
-        return `
-          <tr>
-            <td>${escapeHtmlCell(m.monthLabel)}</td>
-            <td style="text-align:center;">${m.total}</td>
-            <td style="text-align:center;color:#065f46;font-weight:700;">${m.present}</td>
-            <td style="text-align:center;color:#991b1b;font-weight:700;">${m.absent}</td>
-            <td style="text-align:center;color:#92400e;font-weight:700;">${m.leave}</td>
-            <td style="text-align:center;font-weight:700;">${pct}%</td>
-          </tr>`;
-      })
-      .join('');
-
-    const classRowsHtml = Array.from(classMap.values())
-      .sort((a, b) => a.classLabel.localeCompare(b.classLabel))
-      .map((c) => {
-        const pct = c.total > 0 ? ((c.present / c.total) * 100).toFixed(1) : '0.0';
-        return `
-          <tr>
-            <td>${escapeHtmlCell(c.classLabel)}</td>
-            <td style="text-align:center;">${c.total}</td>
-            <td style="text-align:center;color:#065f46;font-weight:700;">${c.present}</td>
-            <td style="text-align:center;color:#991b1b;font-weight:700;">${c.absent}</td>
-            <td style="text-align:center;color:#92400e;font-weight:700;">${c.leave}</td>
-            <td style="text-align:center;font-weight:700;">${pct}%</td>
-          </tr>`;
-      })
-      .join('');
-
-    const studentLogRowsHtml = studentRows
-      .map((rec, idx) => {
+      const classRecords = monthStudentRecords.filter((rec) => {
         const profile = resolveStudentProfile(rec);
-        const dtParts = parseDateParts(rec.attendanceDate || selectedDate || '');
-        const statusText = rec.status || '';
-        const statusColor =
-          String(statusText).toLowerCase() === 'present'
-            ? '#065f46'
-            : String(statusText).toLowerCase() === 'leave'
-            ? '#92400e'
-            : '#991b1b';
+        const recClass = getStudentClassName(rec) || getStudentClassName(profile);
+        return classesMatch(recClass, targetClass);
+      });
 
-        return `
-          <tr>
-            <td style="text-align:center;">${idx + 1}</td>
-            <td style="text-align:center;">${escapeHtmlCell(dtParts.isoDate)}</td>
-            <td style="text-align:center;">${escapeHtmlCell(dtParts.displayDate)}</td>
-            <td style="text-align:center;">${escapeHtmlCell(dtParts.dayName)}</td>
-            <td>${escapeHtmlCell(dtParts.monthLabel)}</td>
-            <td style="font-family:Consolas,monospace;">${escapeHtmlCell(rec.identifierCode || '')}</td>
-            <td style="font-weight:600;">${escapeHtmlCell(rec.fullName || '')}</td>
-            <td>${escapeHtmlCell(profile?.fatherName || '—')}</td>
-            <td>${escapeHtmlCell(rec.wing || profile?.wing || '—')}</td>
-            <td>${escapeHtmlCell(rec.programOrClass || profile?.programOrClass || '—')}</td>
-            <td style="text-align:center;">${escapeHtmlCell(rec.section || profile?.section || '—')}</td>
-            <td style="text-align:center;color:${statusColor};font-weight:700;">${escapeHtmlCell(
-          statusText
-        )}</td>
-            <td>${escapeHtmlCell(profile?.guardian?.name || '—')}</td>
-            <td>${escapeHtmlCell(profile?.guardian?.contactNumber || '—')}</td>
-            <td>${escapeHtmlCell(rec.source || 'Portal')}</td>
-            <td>${escapeHtmlCell(rec.markedByName || '—')}</td>
-            <td>${escapeHtmlCell(rec.notes || '—')}</td>
-          </tr>`;
-      })
-      .join('');
+      const studentRosterMap = new Map();
 
-    const excelHtml = `<!DOCTYPE html>
+      for (const s of students) {
+        const sClass = getStudentClassName(s);
+        if (!classesMatch(sClass, targetClass)) continue;
+
+        const allIds = getAllStudentUserIds(s);
+        const reg = getStudentIdentifier(s);
+        const name = s.studentName || s.fullName || 'Student';
+        const primaryId = allIds[0] || '';
+        const key = primaryId
+          ? `uid:${primaryId}`
+          : `reg:${reg.toLowerCase() || normalizePersonName(name)}`;
+
+        if (!studentRosterMap.has(key)) {
+          studentRosterMap.set(key, {
+            key,
+            allIds,
+            regNumber: reg || '—',
+            studentName: name,
+            fatherName: s.fatherName || '—',
+            programOrClass: s.programOrClass || sClass,
+            section: s.section || '—',
+            wing: s.wing || '—',
+          });
+        }
+      }
+
+      const classStudents = Array.from(studentRosterMap.values()).sort(
+        (a, b) =>
+          String(a.regNumber).localeCompare(String(b.regNumber), undefined, { numeric: true }) ||
+          String(a.studentName).localeCompare(String(b.studentName))
+      );
+
+      const monthDays = getMonthDates(targetMonth);
+      const attendanceGrid = new Map();
+      for (const st of classStudents) {
+        attendanceGrid.set(st.key, new Map());
+      }
+
+      let matchedMarksCount = 0;
+
+      for (const rec of classRecords) {
+        const isoDt = normalizeIsoDate(rec.attendanceDate);
+        if (!isoDt) continue;
+        const code = statusCode(rec.status);
+        if (!code) continue;
+
+        const recIds = getAllStudentUserIds(rec);
+        const reg = getStudentIdentifier(rec).toLowerCase();
+        const recNameNorm = normalizePersonName(rec.fullName);
+
+        let targetStudent = classStudents.find(
+          (st) =>
+            recIds.some((id) => st.allIds.includes(id)) ||
+            (reg && st.regNumber !== '—' && st.regNumber.toLowerCase() === reg) ||
+            (recNameNorm && normalizePersonName(st.studentName) === recNameNorm)
+        );
+
+        // If record belongs to this class & month but wasn't in the students prop, add a row for it
+        if (!targetStudent) {
+          const newKey = recIds[0]
+            ? `uid:${recIds[0]}`
+            : `rec:${reg || recNameNorm || Math.random().toString(36).slice(2, 8)}`;
+          targetStudent = {
+            key: newKey,
+            allIds: recIds,
+            regNumber: getStudentIdentifier(rec) || '—',
+            studentName: String(rec.fullName || 'Student').trim(),
+            fatherName: '—',
+            programOrClass: rec.programOrClass || targetClass,
+            section: rec.section || '—',
+            wing: rec.wing || '—',
+          };
+          classStudents.push(targetStudent);
+          attendanceGrid.set(targetStudent.key, new Map());
+        } else if (recIds.length > 0) {
+          targetStudent.allIds = Array.from(new Set([...targetStudent.allIds, ...recIds]));
+        }
+
+        attendanceGrid.get(targetStudent.key).set(isoDt, code);
+        matchedMarksCount += 1;
+      }
+
+      if (classStudents.length === 0) {
+        setFeedback({
+          type: 'error',
+          text: `No students or attendance records found for class "${targetClass}" in ${formatMonthTitle(targetMonth)}.`,
+        });
+        return;
+      }
+
+      const dayHeadersHtml = monthDays
+        .map(
+          (d) =>
+            `<th style="text-align:center;min-width:28px;" title="${escapeHtmlCell(d.isoDate)}">${d.dayNum}</th>`
+        )
+        .join('');
+
+      let totalPresentAll = 0;
+      let totalAbsentAll = 0;
+      let totalLeaveAll = 0;
+      let totalMarkedAll = 0;
+
+      const dayPresentCounts = new Array(monthDays.length).fill(0);
+      const dayAbsentCounts = new Array(monthDays.length).fill(0);
+
+      const matrixRowsHtml = classStudents
+        .map((st, idx) => {
+          const dayMap = attendanceGrid.get(st.key) || new Map();
+          let pCount = 0;
+          let aCount = 0;
+          let lCount = 0;
+
+          const dayCellsHtml = monthDays
+            .map((d, dIdx) => {
+              const mark = dayMap.get(d.isoDate) || '';
+              if (mark === 'P') {
+                pCount += 1;
+                dayPresentCounts[dIdx] += 1;
+                return `<td style="text-align:center;background:#dcfce7;color:#065f46;font-weight:700;">P</td>`;
+              }
+              if (mark === 'A') {
+                aCount += 1;
+                dayAbsentCounts[dIdx] += 1;
+                return `<td style="text-align:center;background:#fee2e2;color:#991b1b;font-weight:700;">A</td>`;
+              }
+              if (mark === 'L') {
+                lCount += 1;
+                return `<td style="text-align:center;background:#fef3c7;color:#92400e;font-weight:700;">L</td>`;
+              }
+              return `<td style="text-align:center;color:#94a3b8;">—</td>`;
+            })
+            .join('');
+
+          const markedDays = pCount + aCount + lCount;
+          const pct = markedDays > 0 ? ((pCount / markedDays) * 100).toFixed(1) : '0.0';
+
+          totalPresentAll += pCount;
+          totalAbsentAll += aCount;
+          totalLeaveAll += lCount;
+          totalMarkedAll += markedDays;
+
+          return `
+            <tr>
+              <td style="text-align:center;">${idx + 1}</td>
+              <td style="font-family:Consolas,monospace;white-space:nowrap;">${escapeHtmlCell(
+                st.regNumber
+              )}</td>
+              <td style="font-weight:600;white-space:nowrap;">${escapeHtmlCell(
+                st.studentName
+              )}</td>
+              <td style="white-space:nowrap;">${escapeHtmlCell(st.fatherName)}</td>
+              <td style="text-align:center;white-space:nowrap;">${escapeHtmlCell(st.section)}</td>
+              ${dayCellsHtml}
+              <td style="text-align:center;color:#065f46;font-weight:700;">${pCount}</td>
+              <td style="text-align:center;color:#991b1b;font-weight:700;">${aCount}</td>
+              <td style="text-align:center;color:#92400e;font-weight:700;">${lCount}</td>
+              <td style="text-align:center;font-weight:700;">${pct}%</td>
+            </tr>`;
+        })
+        .join('');
+
+      const dailySummaryCellsHtml = monthDays
+        .map(
+          (_, dIdx) =>
+            `<td style="text-align:center;font-weight:700;" title="Present / Absent">${dayPresentCounts[dIdx]}/${dayAbsentCounts[dIdx]}</td>`
+        )
+        .join('');
+
+      const overallPct =
+        totalMarkedAll > 0 ? ((totalPresentAll / totalMarkedAll) * 100).toFixed(1) : '0.0';
+      const monthTitle = formatMonthTitle(targetMonth);
+      const firstDayIso = monthDays[0]?.isoDate || `${targetMonth}-01`;
+      const lastDayIso = monthDays[monthDays.length - 1]?.isoDate || `${targetMonth}-31`;
+
+      const excelHtml = `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="UTF-8" />
   <style>
-    body { font-family: Calibri, Arial, sans-serif; color: #0f172a; margin: 20px; }
+    body { font-family: Calibri, Arial, sans-serif; color: #0f172a; margin: 16px; }
     h1 { font-size: 18px; margin: 0 0 4px 0; color: #172554; }
-    .sub { font-size: 12px; color: #475569; margin-bottom: 14px; }
-    h2 { font-size: 14px; margin: 18px 0 6px 0; color: #1e3a8a; border-bottom: 1px solid #cbd5e1; padding-bottom: 3px; }
-    table { border-collapse: collapse; width: 100%; margin-bottom: 12px; font-size: 11px; }
-    th, td { border: 1px solid #cbd5e1; padding: 6px 8px; }
-    th { background-color: #172554; color: #ffffff; font-weight: 700; text-align: left; }
-    .info-table td.lbl { background-color: #f1f5f9; font-weight: 700; width: 18%; }
-    .info-table td.val { width: 32%; }
+    .sub { font-size: 12px; color: #475569; margin-bottom: 12px; }
+    table { border-collapse: collapse; width: 100%; font-size: 10.5px; }
+    th, td { border: 1px solid #cbd5e1; padding: 5px 6px; }
+    th { background-color: #172554; color: #ffffff; font-weight: 700; }
+    .info-table { margin-bottom: 12px; font-size: 11px; }
+    .info-table td.lbl { background-color: #f1f5f9; font-weight: 700; width: 16%; }
+    .info-table td.val { width: 34%; }
     .total-row td { background-color: #f8fafc; font-weight: 700; }
+    .legend { font-size: 11px; color: #334155; margin-top: 8px; }
   </style>
 </head>
 <body>
   <h1>${escapeHtmlCell(COLLEGE_INFO?.name || 'Crown College of Sciences')}</h1>
-  <div class="sub">Complete Students Attendance Report (Yearly, Monthly &amp; Class Breakdown) &bull; Exported on ${escapeHtmlCell(
-    todayIso
+  <div class="sub">Date-to-Date Monthly Student Attendance Register &bull; Exported on ${escapeHtmlCell(
+    todayStr()
   )}</div>
 
   <table class="info-table">
     <tr>
-      <td class="lbl">Attendance Date Filter</td>
-      <td class="val">${escapeHtmlCell(dateScopeLabel)}</td>
-      <td class="lbl">Total Student Records</td>
-      <td class="val">${overall.total}</td>
+      <td class="lbl">Selected Class</td>
+      <td class="val">${escapeHtmlCell(targetClass)}</td>
+      <td class="lbl">Attendance Month</td>
+      <td class="val">${escapeHtmlCell(`${monthTitle} (${firstDayIso} to ${lastDayIso})`)}</td>
     </tr>
     <tr>
-      <td class="lbl">Status Filter</td>
-      <td class="val">${escapeHtmlCell(filterStatus || 'All Statuses')}</td>
-      <td class="lbl">Search Filter</td>
-      <td class="val">${escapeHtmlCell(filterSearch.trim() || 'None')}</td>
+      <td class="lbl">Total Students in Class</td>
+      <td class="val">${classStudents.length}</td>
+      <td class="lbl">Class Attendance %</td>
+      <td class="val">${overallPct}% (P: ${totalPresentAll} | A: ${totalAbsentAll} | L: ${totalLeaveAll})</td>
     </tr>
   </table>
 
-  <h2>Yearly Attendance Summary</h2>
-  <table>
-    <thead>
-      <tr>
-        <th>Year</th>
-        <th style="text-align:center;">Total Records</th>
-        <th style="text-align:center;">Present</th>
-        <th style="text-align:center;">Absent</th>
-        <th style="text-align:center;">Leave</th>
-        <th style="text-align:center;">Attendance %</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${yearlyRowsHtml}
-      <tr class="total-row">
-        <td>Overall Total</td>
-        <td style="text-align:center;">${overall.total}</td>
-        <td style="text-align:center;">${overall.present}</td>
-        <td style="text-align:center;">${overall.absent}</td>
-        <td style="text-align:center;">${overall.leave}</td>
-        <td style="text-align:center;">${overall.percentage}%</td>
-      </tr>
-    </tbody>
-  </table>
-
-  <h2>Monthly Attendance Breakdown</h2>
-  <table>
-    <thead>
-      <tr>
-        <th>Month</th>
-        <th style="text-align:center;">Total Records</th>
-        <th style="text-align:center;">Present</th>
-        <th style="text-align:center;">Absent</th>
-        <th style="text-align:center;">Leave</th>
-        <th style="text-align:center;">Attendance %</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${monthlyRowsHtml}
-      <tr class="total-row">
-        <td>All Months Total</td>
-        <td style="text-align:center;">${overall.total}</td>
-        <td style="text-align:center;">${overall.present}</td>
-        <td style="text-align:center;">${overall.absent}</td>
-        <td style="text-align:center;">${overall.leave}</td>
-        <td style="text-align:center;">${overall.percentage}%</td>
-      </tr>
-    </tbody>
-  </table>
-
-  <h2>Class / Wing Attendance Breakdown</h2>
-  <table>
-    <thead>
-      <tr>
-        <th>Class / Wing</th>
-        <th style="text-align:center;">Total Records</th>
-        <th style="text-align:center;">Present</th>
-        <th style="text-align:center;">Absent</th>
-        <th style="text-align:center;">Leave</th>
-        <th style="text-align:center;">Attendance %</th>
-      </tr>
-    </thead>
-    <tbody>
-      ${classRowsHtml}
-    </tbody>
-  </table>
-
-  <h2>Complete Student Attendance Log (${studentRows.length} Records)</h2>
   <table>
     <thead>
       <tr>
         <th style="text-align:center;">S.No</th>
-        <th style="text-align:center;">Date (YYYY-MM-DD)</th>
-        <th style="text-align:center;">Formatted Date</th>
-        <th style="text-align:center;">Day</th>
-        <th>Month</th>
-        <th>Reg Number</th>
+        <th>Reg #</th>
         <th>Student Name</th>
         <th>Father Name</th>
-        <th>Wing</th>
-        <th>Class / Program</th>
-        <th style="text-align:center;">Section</th>
-        <th style="text-align:center;">Status</th>
-        <th>Guardian Name</th>
-        <th>Guardian Contact</th>
-        <th>Source</th>
-        <th>Marked By</th>
-        <th>Notes</th>
+        <th style="text-align:center;">Sec</th>
+        ${dayHeadersHtml}
+        <th style="text-align:center;">P</th>
+        <th style="text-align:center;">A</th>
+        <th style="text-align:center;">L</th>
+        <th style="text-align:center;">%</th>
       </tr>
     </thead>
     <tbody>
-      ${studentLogRowsHtml}
+      ${matrixRowsHtml}
+      <tr class="total-row">
+        <td colspan="5">Daily Present / Absent Count (P/A)</td>
+        ${dailySummaryCellsHtml}
+        <td style="text-align:center;color:#065f46;">${totalPresentAll}</td>
+        <td style="text-align:center;color:#991b1b;">${totalAbsentAll}</td>
+        <td style="text-align:center;color:#92400e;">${totalLeaveAll}</td>
+        <td style="text-align:center;">${overallPct}%</td>
+      </tr>
     </tbody>
   </table>
+
+  <div class="legend">
+    <strong>Legend:</strong> <b>P</b> = Present &nbsp;|&nbsp; <b>A</b> = Absent &nbsp;|&nbsp; <b>L</b> = Leave &nbsp;|&nbsp; <b>—</b> = Not Marked
+  </div>
 </body>
 </html>`;
 
-    triggerFileDownload(
-      `student-attendance-${selectedDate || 'all'}.xls`,
-      `\uFEFF${excelHtml}`,
-      'application/vnd.ms-excel;charset=utf-8;'
-    );
+      const safeClassSlug = targetClass.replace(/[^a-zA-Z0-9_-]+/g, '_');
+      
+      triggerFileDownload(
+        `attendance-${safeClassSlug}-${targetMonth}.xls`,
+        `\uFEFF${excelHtml}`,
+        'application/vnd.ms-excel;charset=utf-8;'
+      );
+
+      setFeedback({
+        type: 'success',
+        text: `Downloaded Excel for ${targetClass} (${monthTitle}) — ${classStudents.length} students, ${matchedMarksCount} attendance marks placed.`,
+      });
+    } catch (err) {
+      console.error('Error exporting class monthly attendance Excel:', err);
+      setFeedback({
+        type: 'error',
+        text: err.response?.data?.message || 'Failed to generate monthly class attendance Excel.',
+      });
+    } finally {
+      setExportingExcel(false);
+    }
   }
 
   function handleDownloadStudentCsv() {
@@ -817,24 +906,55 @@ export default function AdminAttendancePanel({ students = [], staff = [] }) {
             Unified Attendance System (Students, Teachers & Accountants)
           </h2>
           <p className="text-xs text-slate-500">
-            Barcode scan marks Present instantly • Guardian WhatsApp alerts • Student Excel &amp; CSV exports
+            Barcode scan marks Present instantly • Guardian WhatsApp alerts • Class-wise monthly Excel &amp; CSV exports
           </p>
         </div>
+
         <div className="flex flex-wrap items-center gap-2">
-          <label className="text-sm font-medium text-slate-700">Attendance Date:</label>
+          <label className="text-xs font-semibold text-slate-700">Attendance Date:</label>
           <input
             type="date"
             value={selectedDate}
             onChange={(e) => setSelectedDate(e.target.value)}
-            className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm text-slate-800"
+            className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-800"
           />
+
+          <label className="text-xs font-semibold text-slate-700">Class:</label>
+          <select
+            value={exportClass}
+            onChange={(e) => setExportClass(e.target.value)}
+            className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-800 bg-white"
+          >
+            {availableClasses.length === 0 ? (
+              <option value="">No Classes</option>
+            ) : (
+              availableClasses.map((cls) => (
+                <option key={cls} value={cls}>
+                  {cls}
+                </option>
+              ))
+            )}
+          </select>
+
+          <label className="text-xs font-semibold text-slate-700">Month:</label>
+          <input
+            type="month"
+            value={exportMonth}
+            onChange={(e) => setExportMonth(e.target.value)}
+            className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs text-slate-800"
+          />
+
           <button
             type="button"
+            disabled={exportingExcel || !exportClass}
             onClick={handleDownloadStudentExcel}
-            className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600"
+            className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-600 disabled:opacity-60"
           >
-            Download Students Excel ({studentCountInLog})
+            {exportingExcel
+              ? 'Preparing Excel...'
+              : `Download Class Excel (${studentCountInLog})`}
           </button>
+
           <button
             type="button"
             onClick={handleDownloadStudentCsv}
