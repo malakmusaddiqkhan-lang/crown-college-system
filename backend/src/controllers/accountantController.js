@@ -1023,6 +1023,13 @@ exports.getSalariesRoster = async (req, res) => {
 };
 
 
+const ALLOWED_PAYMENT_METHODS = new Set([
+  'Cash',
+  'Bank Transfer',
+  'JazzCash/Easypaisa',
+  'Cheque',
+]);
+
 // PUT /api/accountant/salaries
 exports.upsertSalaryRecord = async (req, res) => {
   try {
@@ -1094,7 +1101,28 @@ exports.upsertSalaryRecord = async (req, res) => {
       user?.username ||
       (resolvedProfileId ? String(resolvedProfileId).slice(-5).toUpperCase() : 'EMP');
 
-    const matchFilter = resolvedProfileId
+    const safePaymentMethod = ALLOWED_PAYMENT_METHODS.has(paymentMethod)
+      ? paymentMethod
+      : 'Cash';
+
+    const lookupConditions = [];
+    if (resolvedProfileId) {
+      lookupConditions.push({ staffProfile: resolvedProfileId });
+    }
+    if (resolvedUserId) {
+      lookupConditions.push({ staffUser: resolvedUserId });
+    }
+
+    const existingRecord = lookupConditions.length
+      ? await SalaryRecord.findOne({
+          payPeriod: cleanPeriod,
+          $or: lookupConditions,
+        }).lean()
+      : null;
+
+    const matchFilter = existingRecord
+      ? { _id: existingRecord._id }
+      : resolvedProfileId
       ? { staffProfile: resolvedProfileId, payPeriod: cleanPeriod }
       : { staffUser: resolvedUserId, payPeriod: cleanPeriod };
 
@@ -1117,13 +1145,18 @@ exports.upsertSalaryRecord = async (req, res) => {
           balanceDue: totals.balanceDue,
           status: totals.status,
           paymentDate: effectivePayDate,
-          paymentMethod,
+          paymentMethod: safePaymentMethod,
           remarks: String(remarks || '').trim(),
-          updatedBy: req.user._id,
-          updatedByName: req.user.fullName,
+          updatedBy: req.user?._id || null,
+          updatedByName: req.user?.fullName || '',
         },
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      {
+        upsert: true,
+        new: true,
+        setDefaultsOnInsert: true,
+        runValidators: true,
+      }
     );
 
     return res.status(200).json({
@@ -1132,6 +1165,14 @@ exports.upsertSalaryRecord = async (req, res) => {
     });
   } catch (err) {
     console.error('Upsert salary record error:', err);
+    if (err?.code === 11000) {
+      return res
+        .status(409)
+        .json({ message: 'Duplicate salary record conflict for this staff member and period.' });
+    }
+    if (err?.name === 'ValidationError' || err?.name === 'CastError') {
+      return res.status(400).json({ message: err.message || 'Invalid salary data.' });
+    }
     return res.status(500).json({ message: 'Failed to save salary record.' });
   }
 };
